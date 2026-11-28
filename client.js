@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
         'desc.titleExpand': '点击查看完整描述',
         'button.label': '🔍 找同类',
         'button.title': '识别当前项目并在 GitHub 上找同类项目',
+        'panel.agentToggle': 'Agent 同类', // m07311: 输入框旁的 agent 工具快捷开关
         'error.rateLimit': 'GitHub API 限流，稍后再试；或在「设置 → dsh-find 找同类」里填写 token 提升额度',
         'error.auth': 'token 无效或已过期，请到「设置 → dsh-find 找同类」检查',
         'error.noMetadata': '没有可识别的项目元数据（缺 package.json / README / git remote）',
@@ -217,6 +218,7 @@ window.__ModuleLoader__.load({
         'desc.titleExpand': 'Click to see the full description',
         'button.label': '🔍 Find similar',
         'button.title': 'Identify this project and find similar repositories on GitHub',
+        'panel.agentToggle': 'Agent tool', // m07311: composer quick toggle for the agent tool
         'error.rateLimit': 'GitHub API rate limit — try again later, or add a token under Settings → dsh-find to raise the quota',
         'error.auth': 'Token invalid or expired — check it under Settings → dsh-find',
         'error.noMetadata': 'No recognizable project metadata (missing package.json / README / git remote)',
@@ -1183,6 +1185,63 @@ window.__ModuleLoader__.load({
           t('button.label'),
         )
         dock.append(btn)
+        // m07311: agent 工具的输入框快捷开关（总开关在设置页；这是一键控制）。
+        // 状态从 GET /api/dsh-find/config 异步加载；点击 POST 翻转值——即时生效
+        // （runAgentSearch 每次调用都读配置，无需重启）。
+        const agBtn = el(
+          'button',
+          {
+            'data-dsh-find': 'agent-toggle',
+            title: t('field.agentTool.enabled.hint'),
+            onClick: () => toggleAgentTool(agBtn),
+            style: {
+              border: '1px solid var(--dsw-alias-border-l2, #ddd)',
+              borderRadius: '6px',
+              background: 'transparent',
+              color: 'var(--dsw-alias-label-secondary, #666)',
+              cursor: 'pointer',
+              fontSize: '12px',
+              padding: '2px 8px',
+              marginLeft: '6px',
+              flex: 'none',
+            },
+          },
+          '○ ' + t('panel.agentToggle'),
+        )
+        dock.append(agBtn)
+        refreshAgentToggle(agBtn)
+      }
+    }
+
+    // m07311: 快捷开关辅助函数。字形 ● = 开、○ = 关；颜色保持主题中性
+    // （不依赖不保证存在的 accent 别名变量）。
+    function setAgentToggleLabel(btn, on) {
+      btn.textContent = (on ? '● ' : '○ ') + t('panel.agentToggle')
+      btn.dataset.agentEnabled = on ? 'true' : 'false'
+    }
+
+    async function refreshAgentToggle(btn) {
+      try {
+        const res = await fetch('/api/dsh-find/config')
+        const data = await res.json()
+        setAgentToggleLabel(btn, data?.config?.agentTool?.enabled === true)
+      } catch {
+        // 读不到就保持默认关标签；设置页仍是最终事实来源
+      }
+    }
+
+    async function toggleAgentTool(btn) {
+      const next = btn.dataset.agentEnabled !== 'true'
+      setAgentToggleLabel(btn, next) // 乐观更新；失败时下面回滚
+      try {
+        const res = await fetch('/api/dsh-find/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ agentTool: { enabled: next } }),
+        })
+        if (!res.ok) throw new Error('status ' + res.status)
+      } catch {
+        setAgentToggleLabel(btn, !next)
       }
     }
 
