@@ -1,12 +1,74 @@
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { registerAnalyzeRoute } from './route.js'
 import { loadConfig, saveConfig } from './config.js'
 import { analyzeProject } from './analyze.js'
 import { runCompare } from './compare.js'
 import { sessionModelSummaries, sessionModelQueries, sessionModelCompare } from './llm.js'
 import { createResultCache } from './cache.js'
+import { defineAgentTool } from './tool.js'
 
 export const name = 'dsh-find-project'
-export const inject = ['webServer']
+export const inject = ['webServer', 'tools']
+
+const nodeRequire = createRequire(import.meta.url)
+const hereDir = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * m07114: resolve @deepseek-ai/dsh-tools (a host-provided peer, absent from
+ * the profile's node_modules). Three strategies, best first:
+ *   1. standard resolution — works when the host loader resolves plugin
+ *      modules against the app root, or pnpm auto-installed the peer;
+ *   2. the desktop layout — Electron apps ship bundles under
+ *      dirname(execPath)/resources/app/node_modules;
+ *   3. the process cwd (host often starts at the app root).
+ * Every failure degrades to "tool not registered" with a log line; the panel
+ * and routes keep working without the agent tool.
+ */
+async function loadDshTools() {
+  try {
+    return await import('@deepseek-ai/dsh-tools')
+  } catch { /* try explicit roots below */ }
+  const pkgRoots = []
+  try {
+    pkgRoots.push(join(dirname(process.execPath), 'resources', 'app', 'node_modules', '@deepseek-ai', 'dsh-tools'))
+  } catch { /* execPath unavailable */ }
+  try {
+    pkgRoots.push(join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh-tools'))
+    pkgRoots.push(join(process.cwd(), 'resources', 'app', 'node_modules', '@deepseek-ai', 'dsh-tools'))
+    // repo-layout fallback (dev hosts / tests): the checkout's own app dir
+    pkgRoots.push(join(hereDir, '..', 'node_modules', '@deepseek-ai', 'dsh-tools'))
+  } catch { /* cwd unavailable */ }
+  for (const root of pkgRoots) {
+    try {
+      return await import(pathToFileURL(join(root, 'lib', 'index.js')).href)
+    } catch { /* next root */ }
+  }
+  return null
+}
+
+/** Fire-and-forget registration; logs every outcome into the DSH log file. */
+function registerAgentTool(ctx) {
+  void (async () => {
+    try {
+      const mod = await loadDshTools()
+      const defineTool = mod?.defineTool
+      if (typeof defineTool !== 'function') {
+        console.warn('[dsh-find:agentTool] @deepseek-ai/dsh-tools not resolvable — find_similar_repos not registered')
+        return
+      }
+      if (typeof ctx?.tools?.register !== 'function') {
+        console.warn('[dsh-find:agentTool] host tools service unavailable — find_similar_repos not registered')
+        return
+      }
+      ctx.tools.register(defineAgentTool({ defineTool }))
+      console.warn('[dsh-find:agentTool] find_similar_repos registered (settings-gated, default off)')
+    } catch (e) {
+      console.warn('[dsh-find:agentTool] registration failed:', e?.message ?? String(e))
+    }
+  })()
+}
 
 /**
  * Shared plumbing for both session-model providers: resolve the host LLM and
@@ -85,4 +147,9 @@ export function apply(ctx) {
     cache,
     guards: { rejectForeignOrigin: null, readBody: null },
   }), 'dsh-find: routes')
+
+  // m07114: agent tool (settings-gated, default off) — registration happens
+  // whenever dsh-tools resolves; the per-call config gate keeps the switch
+  // instant.
+  registerAgentTool(ctx)
 }

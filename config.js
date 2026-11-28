@@ -81,6 +81,17 @@ function sanitizeCompare(v) {
   }
 }
 
+// m07114: agent-facing tool (find_similar_repos) — settings-gated (default
+// OFF). The tool is registered whenever the host provides dsh-tools; every
+// call re-reads this config, so flipping the switch takes effect immediately
+// without a restart.
+export const AGENT_TOOL_DEFAULTS = Object.freeze({ enabled: false })
+
+function sanitizeAgentTool(v) {
+  const t = v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  return { enabled: t.enabled === true }
+}
+
 export async function loadConfig(overrides) {
   const homeDir = overrides?.homeDir ?? homedir()
   const file = configPath(homeDir)
@@ -109,6 +120,8 @@ export async function loadConfig(overrides) {
       sort: normalizeSort(parsed.sort),
       // m05495: compare-advice switch + thresholds (settings-gated, default off)
       compare: sanitizeCompare(parsed.compare),
+      // m07114: agent tool switch (settings-gated, default off)
+      agentTool: sanitizeAgentTool(parsed.agentTool),
     }
   } catch {
     return {
@@ -121,6 +134,7 @@ export async function loadConfig(overrides) {
       limit: LIMIT_DEFAULT,
       sort: 'relevance',
       compare: { ...COMPARE_DEFAULTS },
+      agentTool: { ...AGENT_TOOL_DEFAULTS },
     }
   }
 }

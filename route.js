@@ -224,6 +224,10 @@ export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyz
           if (body.compare && typeof body.compare === 'object') {
             merged.compare = { ...(merged.compare ?? {}), ...body.compare }
           }
+          // m07114: agent tool switch — shallow merge, sanitizeAgentTool on load
+          if (body.agentTool && typeof body.agentTool === 'object') {
+            merged.agentTool = { ...(merged.agentTool ?? {}), ...body.agentTool }
+          }
         }
         await saveConfig?.(merged)
         jsonRes(res, 200, { ok: true })

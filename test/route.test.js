@@ -531,3 +531,22 @@ test('config POST shallow-merges compare and persists it', async () => {
   assert.equal(saved.compare.maxCount, 3)
   assert.equal(saved.compare.months, 24)
 })
+
+// ---- agentTool config merge (m07114) ----
+
+test('config POST shallow-merges agentTool and persists it', async () => {
+  const handlers = {}
+  const webServer = { register: (r) => { handlers[r.path] = r.handler } }
+  let saved = null
+  await registerAnalyzeRoute({
+    webServer,
+    loadConfig: async () => ({ token: null, proxy: null, agentTool: { enabled: false }, llm: {} }),
+    saveConfig: async (cfg) => { saved = cfg },
+    analyzeProject: async () => ({ repos: [], source: 'heuristic' }),
+    guards: { readBody: async () => JSON.stringify({ agentTool: { enabled: true } }) },
+  })
+  const res = { setHeader() {}, statusCode: 0, end(body) { this.body = body } }
+  await handlers['/api/dsh-find/config']({ method: 'POST' }, res)
+  assert.equal(res.statusCode, 200)
+  assert.deepEqual(saved.agentTool, { enabled: true })
+})

@@ -431,3 +431,32 @@ test('analyzeProject omits compareCandidates when compare is disabled', async ()
   })
   assert.deepEqual(absent.compareCandidates, [])
 })
+
+// ---- m07114: agent tool keyword override + project identity echo ----
+
+test('analyzeProject keywordOverride reaches query building and scoring intent', async () => {
+  let queryOpts = null
+  let rankIntent = null
+  const deps = {
+    ...noopDeps,
+    buildSearchQueries: (i, opts) => { queryOpts = opts; return ['q1'] },
+    rankRepos: (i, r, l) => { rankIntent = i; return r.slice(0, l) },
+  }
+  const out = await analyzeProject('/fake/path', {
+    config: { token: null, proxy: null, llm: { mode: 'dsh' } },
+    deps,
+    keywordOverride: ['terminal', '  ', 'tui'],
+  })
+  assert.deepEqual(queryOpts, { keywords: ['terminal', 'tui'] })
+  assert.deepEqual(rankIntent.keywords, ['terminal', 'tui'])
+  assert.equal(out.source, 'heuristic')
+})
+
+test('analyzeProject echoes projectName and projectLanguage for the agent tool', async () => {
+  const out = await analyzeProject('/fake/path', {
+    config: { token: null, proxy: null, llm: { mode: 'dsh' } },
+    deps: noopDeps,
+  })
+  assert.equal(out.projectName, 'md')
+  assert.equal(out.projectLanguage, 'javascript')
+})

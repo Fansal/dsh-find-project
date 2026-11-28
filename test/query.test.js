@@ -139,3 +139,26 @@ test('buildSearchQueries keeps a Chinese project name as a search term', () => {
   // description-only bigrams would be unmatchable junk
   assert.ok(!/别当|前项|并搜/.test(kwQ), `description CJK must not reach a query: ${kwQ}`)
 })
+
+// ---- m07114: agent tool keyword override ----
+
+test('agent keywords replace the description words and the keyword pool', () => {
+  const qs = buildSearchQueries(intent, { keywords: ['terminal', 'tui', '中文词'] })
+  assert.match(qs[0], /my-awesome-parser terminal tui/)
+  assert.doesNotMatch(qs[0], /markdown/, 'description words must be replaced by agent keywords')
+  const kwQs = qs.filter((q) => q.includes('in:description,topics'))
+  assert.ok(kwQs.length >= 1, JSON.stringify(qs))
+  assert.ok(kwQs.some((q) => q.includes('terminal')), JSON.stringify(qs))
+  assert.ok(!kwQs.some((q) => q.includes('markdown')), 'intent.keywords must not leak into keyword groups under an override')
+})
+
+test('agent keywords are sanitized and deduped (GitHub 422 guard)', () => {
+  const qs = buildSearchQueries(intent, { keywords: ['a"b', 'x|y', 'a"b', '  ', 'ok'] })
+  for (const q of qs) {
+    assert.ok(!q.includes('"'), `query must not contain a raw quote: ${q}`)
+    assert.ok(!q.includes('|'), `query must not contain a pipe: ${q}`)
+  }
+  const joined = qs.join(' \n ')
+  assert.match(joined, /x y/)
+  assert.match(joined, /ok/)
+})

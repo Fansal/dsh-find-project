@@ -75,6 +75,11 @@ window.__ModuleLoader__.load({
         'field.compare.maxCount.hint': '聚合对比时取相关度排名前 N（默认 3）',
         'field.compare.months': '活跃窗口（月）',
         'field.compare.months.hint': '只对比最近 N 个月内有更新的项目（默认 24）',
+        // m07114: agent tool card (settings-gated, default off)
+        'section.agentTool.title': 'Agent 工具',
+        'section.agentTool.desc': '开启后，对话里的 agent 可直接调用 find_similar_repos 工具：为指定目录的项目搜索同类 GitHub 仓库，结果直接展示在对话中（默认关闭，开关即时生效）。',
+        'field.agentTool.enabled': '启用 agent 工具',
+        'field.agentTool.enabled.hint': '每次调用发起 1-5 次 GitHub 搜索（匿名限流 10 次/分钟）；无需重启',
         'sort.relevance': '相关度',
         'sort.stars': '星数',
         'sort.updated': '最近更新',
@@ -190,6 +195,11 @@ window.__ModuleLoader__.load({
         'field.compare.maxCount.hint': 'Aggregate compare takes the top N by relevance (default 3)',
         'field.compare.months': 'Activity window (months)',
         'field.compare.months.hint': 'Only compare repos updated within N months (default 24)',
+        // m07114: agent tool card (settings-gated, default off)
+        'section.agentTool.title': 'Agent tool',
+        'section.agentTool.desc': 'When enabled, the conversation agent can call the find_similar_repos tool to search GitHub for repos similar to a local project; results appear in the conversation. Off by default; the switch takes effect immediately.',
+        'field.agentTool.enabled': 'Enable agent tool',
+        'field.agentTool.enabled.hint': 'Each call issues 1-5 GitHub searches (anonymous limit 10/min); no restart needed',
         'sort.relevance': 'Relevance',
         'sort.stars': 'Stars',
         'sort.updated': 'Recently updated',
@@ -908,6 +918,15 @@ window.__ModuleLoader__.load({
           { key: 'compare.minRelevance', labelKey: 'field.compare.minRelevance', hintKey: 'field.compare.minRelevance.hint', kind: 'number' },
           { key: 'compare.maxCount', labelKey: 'field.compare.maxCount', hintKey: 'field.compare.maxCount.hint', kind: 'number' },
           { key: 'compare.months', labelKey: 'field.compare.months', hintKey: 'field.compare.months.hint', kind: 'number' },
+        ],
+      },
+      {
+        // m07114: agent tool — settings gate (registration happens when the
+        // host provides dsh-tools; the switch gates every call)
+        titleKey: 'section.agentTool.title',
+        descKey: 'section.agentTool.desc',
+        fields: [
+          { key: 'agentTool.enabled', labelKey: 'field.agentTool.enabled', hintKey: 'field.agentTool.enabled.hint', kind: 'bool' },
         ],
       },
     ]

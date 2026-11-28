@@ -48,12 +48,24 @@ function pickKeywords(intent) {
 // AND 语义——每个噪声词都在缩小命中面。走 tokenize 只留实词，最多 4 个。
 const DESC_WORDS = 4
 
-export function buildSearchQueries(intent) {
+export function buildSearchQueries(intent, { keywords } = {}) {
   const queries = []
   // 同一条 query 发两遍只会白烧一次限流额度
   const push = (q) => {
     if (q && !queries.includes(q)) queries.push(q)
   }
+
+  // m07114: agent 工具可以传入自己的搜索词——它们同时替换 query ① 的描述词
+  // 和 ③④ 的关键词池（调用方 agent 往往比启发式更懂该用什么词）。按空白/逗号
+  // 切开、洗掉 GitHub 操作符字符、去重、上限 8 个。
+  const override = Array.isArray(keywords)
+    ? [...new Set(
+        keywords
+          .flatMap((k) => String(k ?? '').split(/[\s,，、]+/))
+          .map((w) => sanitizeText(w))
+          .filter(Boolean),
+      )].slice(0, 8)
+    : null
 
   const langSuffix = intent.language ? ` language:${intent.language}` : ''
   const name = cleanName(intent.name)
@@ -61,7 +73,7 @@ export function buildSearchQueries(intent) {
   // 这里只取英文实词——中文项目靠 name-only 和关键词组召回。
   const descWords = [...new Set(tokenize(String(intent.description ?? '').slice(0, 120), { cjk: 'none' }))]
     .slice(0, DESC_WORDS)
-  const desc = sanitizeText(descWords.join(' '))
+  const desc = override?.length ? sanitizeText(override.slice(0, DESC_WORDS).join(' ')) : sanitizeText(descWords.join(' '))
 
   // ① name+description：描述干净（多为英文）时精准
   if (name && desc) push(`${name} ${desc} in:name,description,readme${langSuffix}`)
@@ -69,7 +81,7 @@ export function buildSearchQueries(intent) {
   // ② name-only 工作马：长中文 README 描述全 AND 必然 0 结果，靠它兜底
   if (name) push(`${name} in:name,description,readme${langSuffix}`)
 
-  const kws = pickKeywords(intent)
+  const kws = override?.length ? override : pickKeywords(intent)
   const groups = chunk(kws, KEYWORDS_PER_QUERY)
 
   // ③ 关键词组：精度中等，仍带 language 限定

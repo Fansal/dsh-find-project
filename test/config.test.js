@@ -174,3 +174,32 @@ test('saveConfig then loadConfig round-trips compare', async () => {
   assert.equal(cfg.compare.maxCount, 2)
   assert.equal(cfg.compare.months, 12)
 })
+
+// ---- agentTool (m07114: agent tool switch) ----
+
+test('loadConfig agentTool defaults to disabled and accepts only explicit true', async () => {
+  const emptyHome = mkdtempSync(join(tmpdir(), 'dsh-find-'))
+  const cfg = await loadConfig({ homeDir: emptyHome })
+  assert.deepEqual(cfg.agentTool, { enabled: false })
+
+  const homeDir = mkdtempSync(join(tmpdir(), 'dsh-find-'))
+  const dir = join(homeDir, '.dsh')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'dsh-find.config.json'), JSON.stringify({ agentTool: { enabled: 'yes' } }), 'utf-8')
+  const cfg2 = await loadConfig({ homeDir })
+  assert.deepEqual(cfg2.agentTool, { enabled: false })
+
+  const homeDir2 = mkdtempSync(join(tmpdir(), 'dsh-find-'))
+  const dir2 = join(homeDir2, '.dsh')
+  mkdirSync(dir2, { recursive: true })
+  writeFileSync(join(dir2, 'dsh-find.config.json'), JSON.stringify({ agentTool: { enabled: true } }), 'utf-8')
+  const cfg3 = await loadConfig({ homeDir: homeDir2 })
+  assert.deepEqual(cfg3.agentTool, { enabled: true })
+})
+
+test('saveConfig then loadConfig round-trips agentTool', async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), 'dsh-find-'))
+  await saveConfig({ agentTool: { enabled: true } }, { homeDir })
+  const cfg = await loadConfig({ homeDir })
+  assert.deepEqual(cfg.agentTool, { enabled: true })
+})

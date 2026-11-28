@@ -94,6 +94,15 @@ export async function analyzeProject(path, opts = {}) {
     throw new ProjectError('no-metadata', '未找到项目元数据（package.json / README / .git）')
   }
 
+  // m07114: the agent tool may pass its own search terms — the calling agent
+  // often knows better words than the heuristics do. They override the
+  // extracted keywords for BOTH query building and scoring (name words keep
+  // their higher weight; agent terms enter at the keywords weight).
+  const override = Array.isArray(opts.keywordOverride)
+    ? opts.keywordOverride.filter((w) => typeof w === 'string' && w.trim())
+    : null
+  const searchIntent = override?.length ? { ...intent, keywords: override } : intent
+
   let queries = null
   let llmUsed = false
   if (llmOn) {
@@ -121,7 +130,7 @@ export async function analyzeProject(path, opts = {}) {
       // fall through to heuristic queries
     }
   }
-  if (!queries) queries = deps.buildSearchQueries(intent)
+  if (!queries) queries = deps.buildSearchQueries(searchIntent, override?.length ? { keywords: override } : undefined)
   if (!Array.isArray(queries) || queries.length === 0) {
     throw new ProjectError('no-metadata', '未提炼出有效搜索词')
   }
@@ -151,11 +160,11 @@ export async function analyzeProject(path, opts = {}) {
 
   // m06671: drop keyword-stuffed spam repos before the pool is counted, so
   // totalPool reflects real candidates (rankRepos filters again, defensively).
-  const spamFree = filterSpamRepos(merged, extractKeywords(intent))
+  const spamFree = filterSpamRepos(merged, extractKeywords(searchIntent))
   const filtered = applyFilters(spamFree, config.filters)
   // m04619: result cap is config-driven (settings page), clamped in config.js.
   const limit = sanitizeLimit(config.limit)
-  let repos = deps.rankRepos(intent, filtered, limit, config.scoring?.weights)
+  let repos = deps.rankRepos(searchIntent, filtered, limit, config.scoring?.weights)
   if (llmOn && Array.isArray(repos) && repos.length) {
     const rer = await deps.llmRerank(intent, repos, llm)
     if (Array.isArray(rer) && rer.length) {
@@ -228,6 +237,10 @@ export async function analyzeProject(path, opts = {}) {
     // m03591: when the container dir had no markers and we adopted a child
     // project, the panel shows which child the search was based on.
     detectedPath: intent.detectedPath ?? null,
+    // m07114: project identity for the agent tool's result header (the tool
+    // renders "与 <name> (language) 同类" without a second readProjectIntent).
+    projectName: intent.name ?? null,
+    projectLanguage: intent.language ?? null,
     // m05495: which repos qualify for compare advice (empty when disabled)
     compareCandidates,
   }

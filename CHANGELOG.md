@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Agent tool `find_similar_repos`** (m07114) — opt-in via the new "Agent 工具" settings
+  card (`agentTool.enabled`, default off, takes effect immediately without a restart).
+  When enabled, the conversation agent can call the tool with `{ path, keywords?, limit? }`
+  to find GitHub repos similar to a local project; the result (ranked list with stars /
+  relevance / description / link) renders directly in the conversation. Agent-provided
+  keywords replace the heuristic keyword extraction for that call; the tool clamps the
+  result limit to [1, 20] (default 8) and issues at most 5 GitHub searches per call.
 - **Panel sort switcher** — re-order results by relevance / stars / recently updated
   (per-call; the server re-sorts the ranked pool and the cache keys per sort).
 - **Result count setting** (`limit`, default 10 / max 50) plus a panel **"Load more"** button
@@ -53,6 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/api/dsh-find/analyze` response now echoes the effective `limit` so the panel can
   show/hide "Load more".
 - Config `sort` persisted and sanitized (`normalizeSort`, unknown → `relevance`).
+- `agentTool` config section (`{ enabled: false }` default), sanitized on load
+  (`enabled === true` is the only on-value) and shallow-merged on config POST;
+  `keywordOverride` support in `analyzeProject` (agent keywords replace the
+  extracted keyword pool for one call) and the analyze response now echoes
+  `projectName` / `projectLanguage` (the tool header renders them without a second read).
 - **Keyword extraction rewritten** (`intent.js`) — one shared `tokenize(text, { cjk })`
   now feeds both query building and relevance scoring:
   - CJK support: the old ASCII-only `split(/[^a-z0-9]+/)` dropped Chinese descriptions
