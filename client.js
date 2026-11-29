@@ -97,7 +97,7 @@ window.__ModuleLoader__.load({
         'desc.titleExpand': '点击查看完整描述',
         'button.label': '🔍 找同类',
         'button.title': '识别当前项目并在 GitHub 上找同类项目',
-        'panel.agentToggle': 'Agent 同类', // m07311: 输入框旁的 agent 工具快捷开关
+        'panel.agentToggle': '找项目', // m07454: 输入框旁的快捷开关（找同类入口按钮已按用户要求移除）
         'error.rateLimit': 'GitHub API 限流，稍后再试；或在「设置 → dsh-find 找同类」里填写 token 提升额度',
         'error.auth': 'token 无效或已过期，请到「设置 → dsh-find 找同类」检查',
         'error.noMetadata': '没有可识别的项目元数据（缺 package.json / README / git remote）',
@@ -218,7 +218,7 @@ window.__ModuleLoader__.load({
         'desc.titleExpand': 'Click to see the full description',
         'button.label': '🔍 Find similar',
         'button.title': 'Identify this project and find similar repositories on GitHub',
-        'panel.agentToggle': 'Agent tool', // m07311: composer quick toggle for the agent tool
+        'panel.agentToggle': 'Find projects', // m07454: composer quick toggle, renamed
         'error.rateLimit': 'GitHub API rate limit — try again later, or add a token under Settings → dsh-find to raise the quota',
         'error.auth': 'Token invalid or expired — check it under Settings → dsh-find',
         'error.noMetadata': 'No recognizable project metadata (missing package.json / README / git remote)',
@@ -1163,51 +1163,56 @@ window.__ModuleLoader__.load({
     function mountButton(ctx) {
       const docks = document.querySelectorAll('[data-composer-dock]')
       for (const dock of docks) {
-        if (dock.querySelector('[data-dsh-find="button"]')) continue
-        const btn = el(
-          'button',
-          {
-            'data-dsh-find': 'button',
-            title: t('button.title'),
-            onClick: () => openPanel(ctx),
-            style: {
-              border: '1px solid var(--dsw-alias-border-l2, #ddd)',
-              borderRadius: '6px',
-              background: 'transparent',
-              color: 'var(--dsw-alias-label-secondary, #666)',
-              cursor: 'pointer',
-              fontSize: '12px',
-              padding: '2px 8px',
-              marginLeft: '6px',
-              flex: 'none',
-            },
-          },
-          t('button.label'),
-        )
-        dock.append(btn)
-        // m07311: agent 工具的输入框快捷开关（总开关在设置页；这是一键控制）。
-        // 状态从 GET /api/dsh-find/config 异步加载；点击 POST 翻转值——即时生效
-        // （runAgentSearch 每次调用都读配置，无需重启）。
+        if (dock.querySelector('[data-dsh-find="agent-toggle"]')) continue
+        // m07311: 输入框快捷开关（m07454 起是唯一的入口按钮：原「找同类」
+        // 面板按钮已按用户要求移除；点击这个开关 = 切换 agent 工具开/关，
+        // 状态从 GET /api/dsh-find/config 异步加载，POST 后即时生效）。
         const agBtn = el(
           'button',
           {
             'data-dsh-find': 'agent-toggle',
             title: t('field.agentTool.enabled.hint'),
             onClick: () => toggleAgentTool(agBtn),
-            style: {
-              border: '1px solid var(--dsw-alias-border-l2, #ddd)',
-              borderRadius: '6px',
-              background: 'transparent',
-              color: 'var(--dsw-alias-label-secondary, #666)',
-              cursor: 'pointer',
-              fontSize: '12px',
-              padding: '2px 8px',
-              marginLeft: '6px',
-              flex: 'none',
-            },
+            style: {},
           },
           '○ ' + t('panel.agentToggle'),
         )
+        // m07454: 外观与旁边原生按钮一致——不猜主题变量，直接克隆 dock 里
+        // 最后一个原生 button（我们插在末尾，它左边就是邻居，如「N 轮」徽标）
+        // 的 computed style（暗色主题/改版自动跟随）。
+        const natives = dock.querySelectorAll('button:not([data-dsh-find])')
+        const native = natives.length ? natives[natives.length - 1] : null
+        if (native) {
+          const cs = getComputedStyle(native)
+          const keep = [
+            'background',
+            'backgroundColor',
+            'border',
+            'borderRadius',
+            'boxShadow',
+            'color',
+            'cursor',
+            'fontSize',
+            'fontWeight',
+            'height',
+            'lineHeight',
+            'minHeight',
+            'padding',
+            'fontFamily',
+          ]
+          for (const k of keep) agBtn.style[k] = cs[k]
+        } else {
+          // 没找到原生按钮时的兜底（中性样式）
+          agBtn.style.border = '1px solid var(--dsw-alias-border-l2, #ddd)'
+          agBtn.style.borderRadius = '6px'
+          agBtn.style.background = 'transparent'
+          agBtn.style.color = 'var(--dsw-alias-label-secondary, #666)'
+          agBtn.style.cursor = 'pointer'
+          agBtn.style.fontSize = '12px'
+          agBtn.style.padding = '2px 8px'
+        }
+        agBtn.style.marginLeft = '6px'
+        agBtn.style.flex = 'none'
         dock.append(agBtn)
         refreshAgentToggle(agBtn)
       }
@@ -1317,7 +1322,7 @@ window.__ModuleLoader__.load({
           observer.disconnect()
           closePanel()
           document
-            .querySelectorAll('[data-dsh-find="button"]')
+            .querySelectorAll('[data-dsh-find="button"], [data-dsh-find="agent-toggle"]')
             .forEach((b) => b.remove())
         })
       },
