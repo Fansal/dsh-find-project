@@ -2,7 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildAutoReminder, registerAutoTrigger, AUTO_SOURCE } from '../auto.js'
 
-const CWD = 'D:\\works\\my-app'
+// The trigger only fires for absolute paths, and `path.isAbsolute` is
+// platform-specific: a Windows-looking path is not absolute on the Linux CI
+// runners. Pick a path that is absolute wherever the suite runs.
+const CWD = process.platform === 'win32' ? 'D:\\works\\my-app' : '/works/my-app'
 
 /** Capture the pre-step handler the plugin registers. */
 function harness({ enabled = true, ready = true, loadThrows = false } = {}) {
