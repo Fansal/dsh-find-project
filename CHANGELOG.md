@@ -7,8 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Language scoring was structurally unreachable** (m07952-1): `readProjectIntent` only read
+  the non-standard `package.json` `language` field, so a normal project always reported
+  `language: null` and `score.js` never awarded the 25-point language weight — the effective
+  relevance ceiling was 75/100 (measured: 46 before, 71 after on this very repo). Language is
+  now inferred from file extensions (30 extension → language entries) and normalised through a
+  short-name → GitHub-name alias table (`js` / `JS` / `node` → `JavaScript`, `ts` → `TypeScript`,
+  `cpp` / `c++` → `C++`, …), and the scorer compares both sides through the same normaliser so
+  `js` vs `JavaScript` matches.
+- **The agent tool exceeded the anonymous rate limit** (m07952-2): a full call issued
+  `MAX_QUERIES` (5) searches plus 3 candidates × 2 material requests = 11 requests against the
+  anonymous 10/min budget, so the first call of any user without a token hit 403. Evidence now
+  covers the top 2 candidates (5 + 4 = 9), the tool description recommends `evidence: false`
+  when no token is configured, and a regression test asserts the budget invariant.
+
 ### Changed
 
+- **Removed the dead panel UI** (m07952-3): after the composer panel button was dropped
+  (m07454) `openPanel` had no call site left, leaving ~65% of `client.js` unreachable.
+  The panel code (~870 lines: `panelShell`, `openPanel`, `renderResults`, `descRow`,
+  `errorCopy`, `currentSessionCtx`, …) and its 37 now-unused i18n keys (× 2 languages) are
+  deleted; `client.js` shrinks from 1333 to 730 lines. The conversation agent tool and the
+  host API are the only entry points now, and the README no longer advertises a panel.
 - **Settings section renamed to `dsh-find-projects`** (m07493): the settings page entry and the
   in-app hints that point at it now use this name; the composer keeps a single toggle labelled
   「找项目」/「Find projects」 (the old 🔍 panel button was removed, m07454) which mirrors the
@@ -33,21 +55,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result limit to [1, 20] (default 8) and issues at most 5 GitHub searches per call.
 - **The tool output is a comparison brief, not a bare list** (m07607): it now carries the local
   project profile (description / keywords / deps / git remote / resolved directory), the ranked
-  candidates with topics, and — for the top 3 candidates — a README excerpt plus the highest-comment
+  candidates with topics, and — for the top 2 candidates — a README excerpt plus the highest-comment
   issues (`evidence: false` opts out and saves the extra 2 requests per candidate). The rendered text
   ends with an explicit four-section template the agent fills in for the user:
   `## 功能差距` / `## 踩坑预警` / `## 架构借鉴` / `## 改进建议`, each item conclusion-first with its
   evidence cited. The analyze response now also echoes `projectDescription` / `projectKeywords` /
   `projectDeps` / `projectRemote` so the tool can build that profile without re-reading the disk.
-- **Panel sort switcher** — re-order results by relevance / stars / recently updated
+- **Sort switching** — re-order results by relevance / stars / recently updated
   (per-call; the server re-sorts the ranked pool and the cache keys per sort).
-- **Result count setting** (`limit`, default 10 / max 50) plus a panel **"Load more"** button
-  at the end of the results list (moved out of the top toolbar, m05987) that appends 5 more
-  results per round without rewriting the saved setting.
-  The analyze response now echoes `totalPool` (the deduped+filtered pool size before the
-  trim): the button counts the *real* remainder and a drained pool shows
-  「已加载全部 N 条 / All N results loaded」instead of a button that yields fewer than promised.
-- **Bilingual UI** (English / 中文) — all panel, button, error and settings texts bound through
+- **Result count setting** (`limit`, default 10 / max 50), also overridable per call through the
+  analyze body.
+  The analyze response echoes `totalPool` (the deduped+filtered pool size before the trim)
+  so a caller can tell whether more results exist beyond the returned page.
+- **Bilingual UI** (English / 中文) — all settings, button and error texts bound through
   `ctx.locale` with dictionary fallback.
 - **Session-model query refinement** — `llm.mode: 'dsh'` (default) now refines search queries
   through the current session model (1-3 English query terms), in addition to generating the
@@ -57,7 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **对比咨询 (Compare advice)** — opt-in via the new "对比咨询" settings card. When
   `compare.enabled` is on, `/api/dsh-find/analyze` carries `compareCandidates` (thresholds:
   `minStars` 100 / `minRelevance` 50 / `maxCount` 3 / `months` 24, all configurable);
-  the panel shows a per-repo「对比」button plus a「对比 Top N」aggregate button. New
+  callers pass those candidates to `POST /api/dsh-find/compare`. New
   `POST /api/dsh-find/compare` reads the current project intent fresh, pulls each repo's
   README + top issues (single failures degrade to metadata-only), and the session model
   writes a four-part Chinese report: 功能差距 / 踩坑预警 / 架构借鉴 / 优先级建议.
@@ -68,8 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `/api/dsh-find/analyze` accepts optional per-call `limit` and `sort` body overrides
   (clamped/sanitized like the saved config; cache entries are separated per combination).
-- `/api/dsh-find/analyze` response now echoes the effective `limit` so the panel can
-  show/hide "Load more".
+- `/api/dsh-find/analyze` response now echoes the effective `limit` so a caller can
+  page the results.
 - Config `sort` persisted and sanitized (`normalizeSort`, unknown → `relevance`).
 - `agentTool` config section (`{ enabled: false }` default), sanitized on load
   (`enabled === true` is the only on-value) and shallow-merged on config POST;

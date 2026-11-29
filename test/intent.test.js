@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { readProjectIntent, extractKeywords } from '../intent.js'
+import { readProjectIntent, extractKeywords, normalizeLanguage } from '../intent.js'
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'sample-project')
 
@@ -221,6 +221,67 @@ test('readProjectIntent skips hidden and dependency child dirs', async () => {
     assert.equal(intent.name, 'container')
     assert.equal(intent.nameSource, 'dir')
     assert.equal(intent.detectedPath, null)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+// m07952-1: package.json's `language` is not a standard field, so intent.language
+// used to be null for essentially every project and score.js's language weight
+// (25 of 100) was unreachable. These tests pin the two halves of the fix: the
+// short-name -> GitHub-canonical mapping, and inference from real files.
+test('normalizeLanguage maps short forms to GitHub canonical names', () => {
+  assert.equal(normalizeLanguage('js'), 'JavaScript')
+  assert.equal(normalizeLanguage('JS'), 'JavaScript')
+  assert.equal(normalizeLanguage('javascript'), 'JavaScript')
+  assert.equal(normalizeLanguage('node'), 'JavaScript')
+  assert.equal(normalizeLanguage('ts'), 'TypeScript')
+  assert.equal(normalizeLanguage('py'), 'Python')
+  assert.equal(normalizeLanguage('golang'), 'Go')
+  assert.equal(normalizeLanguage('c++'), 'C++')
+  assert.equal(normalizeLanguage('csharp'), 'C#')
+  // already canonical, and unknown / empty values
+  assert.equal(normalizeLanguage('Rust'), 'Rust')
+  assert.equal(normalizeLanguage('brainfuck'), null)
+  assert.equal(normalizeLanguage(''), null)
+  assert.equal(normalizeLanguage(null), null)
+  assert.equal(normalizeLanguage(undefined), null)
+})
+
+test('readProjectIntent normalizes the manifest language spelling', async () => {
+  ensureGitConfig()
+  const intent = await readProjectIntent(FIXTURE)
+  // fixture package.json says "js"; GitHub would say "JavaScript"
+  assert.equal(intent.language, 'JavaScript')
+})
+
+test('readProjectIntent infers the language from files when the manifest omits it', async () => {
+  const tmp = join(tmpdir(), 'dsh-find-lang-' + process.pid)
+  const root = join(tmp, 'no-manifest-language')
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'no-lang', description: 'x' }), 'utf-8')
+  writeFileSync(join(root, 'a.ts'), 'export const a = 1\n', 'utf-8')
+  writeFileSync(join(root, 'b.ts'), 'export const b = 2\n', 'utf-8')
+  writeFileSync(join(root, 'c.js'), 'module.exports = 3\n', 'utf-8')
+  writeFileSync(join(root, 'README.md'), '# no-lang\n', 'utf-8')
+  try {
+    const intent = await readProjectIntent(root)
+    // two .ts beat one .js; the manifest and README contribute nothing
+    assert.equal(intent.language, 'TypeScript')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('readProjectIntent leaves language null when there is no signal at all', async () => {
+  const tmp = join(tmpdir(), 'dsh-find-lang-' + process.pid)
+  const root = join(tmp, 'bare')
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'bare' }), 'utf-8')
+  writeFileSync(join(root, 'README.md'), '# bare\n', 'utf-8')
+  try {
+    const intent = await readProjectIntent(root)
+    assert.equal(intent.language, null)
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

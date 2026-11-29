@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 
 // Two families: grammar (the/a/for…) and marketing filler that shows up in
 // nearly every package.json (plugin, simple, fast, awesome…). Both are noise in
@@ -40,6 +40,85 @@ function nameFromDir(projectPath) {
   const base = basename(projectPath).trim()
   if (!base || base === '.' || base === '..' || /^[a-zA-Z]:$/.test(base)) return ''
   return base
+}
+
+// m07952-1: package.json's `language` field is NOT a standard field — almost no
+// real project sets it, so intent.language used to be null for every project and
+// score.js's `language` weight (25 of 100) was structurally unreachable. The
+// relevance ceiling was 75 for everyone. Infer the language instead, from the
+// files that actually exist.
+//
+// Two things matter here:
+//   1. GitHub always reports the FULL name ("JavaScript"), while people write
+//      short forms in config ("js"). A bare toLowerCase() comparison therefore
+//      also failed for the rare project that did set the field.
+//   2. Extension counts must beat the manifest: a repo with 40 .js files and a
+//      package.json is JavaScript, not "whatever the manifest guessed".
+const LANGUAGE_BY_EXT = Object.freeze({
+  '.js': 'JavaScript', '.mjs': 'JavaScript', '.cjs': 'JavaScript', '.jsx': 'JavaScript',
+  '.ts': 'TypeScript', '.tsx': 'TypeScript', '.mts': 'TypeScript', '.cts': 'TypeScript',
+  '.py': 'Python', '.rs': 'Rust', '.go': 'Go', '.rb': 'Ruby', '.java': 'Java',
+  '.kt': 'Kotlin', '.kts': 'Kotlin', '.swift': 'Swift', '.c': 'C', '.h': 'C',
+  '.cc': 'C++', '.cpp': 'C++', '.hpp': 'C++', '.cs': 'C#', '.php': 'PHP',
+  '.sh': 'Shell', '.bash': 'Shell', '.lua': 'Lua', '.dart': 'Dart', '.ex': 'Elixir',
+  '.exs': 'Elixir', '.scala': 'Scala', '.clj': 'Clojure', '.hs': 'Haskell',
+  '.vue': 'Vue', '.svelte': 'Svelte', '.zig': 'Zig', '.nim': 'Nim',
+})
+
+// Short form -> the exact string GitHub's API returns.
+const LANGUAGE_ALIASES = Object.freeze({
+  js: 'JavaScript', javascript: 'JavaScript', node: 'JavaScript', nodejs: 'JavaScript',
+  ts: 'TypeScript', typescript: 'TypeScript',
+  py: 'Python', python: 'Python', python3: 'Python',
+  rs: 'Rust', rust: 'Rust',
+  golang: 'Go', go: 'Go',
+  rb: 'Ruby', ruby: 'Ruby',
+  java: 'Java',
+  kt: 'Kotlin', kotlin: 'Kotlin',
+  swift: 'Swift',
+  c: 'C', 'c++': 'C++', cpp: 'C++', csharp: 'C#', 'c#': 'C#',
+  php: 'PHP', sh: 'Shell', shell: 'Shell', bash: 'Shell',
+  lua: 'Lua', dart: 'Dart', elixir: 'Elixir', scala: 'Scala', clojure: 'Clojure',
+  haskell: 'Haskell', vue: 'Vue', svelte: 'Svelte', zig: 'Zig', nim: 'Nim',
+})
+
+/** Normalize any language spelling to GitHub's canonical name (or null). */
+export function normalizeLanguage(value) {
+  const key = String(value ?? '').trim().toLowerCase()
+  if (!key) return null
+  return LANGUAGE_ALIASES[key] ?? null
+}
+
+// Files that say nothing about the language of the project.
+const SKIP_LANG_FILES = new Set([
+  'package.json', 'package-lock.json', 'tsconfig.json', 'jsconfig.json',
+  'readme.md', 'readme', 'license', 'license.md', 'changelog.md', '.gitignore',
+])
+
+/**
+ * Infer the project language from the files in the directory (top level only —
+ * cheap, and enough: entry points and sources live there).
+ * Returns GitHub's canonical name, or null when there is no signal.
+ */
+function inferLanguage(projectPath) {
+  let entries
+  try {
+    entries = readdirSync(projectPath, { withFileTypes: true })
+  } catch {
+    return null
+  }
+  const counts = new Map()
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const lower = entry.name.toLowerCase()
+    if (SKIP_LANG_FILES.has(lower)) continue
+    const lang = LANGUAGE_BY_EXT[extname(lower)]
+    if (!lang) continue
+    counts.set(lang, (counts.get(lang) ?? 0) + 1)
+  }
+  if (counts.size === 0) return null
+  // most files wins; ties break by name so the result is deterministic
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0]
 }
 
 // m03591: container dirs hold the real project one level DOWN (e.g.
@@ -100,7 +179,7 @@ export async function readProjectIntent(projectPath) {
   const name = typeof pkg.name === 'string' ? pkg.name : ''
   let description = typeof pkg.description === 'string' ? pkg.description : ''
   let keywords = Array.isArray(pkg.keywords) ? pkg.keywords.filter((k) => typeof k === 'string') : []
-  let language = typeof pkg.language === 'string' ? pkg.language : null
+  let language = normalizeLanguage(pkg.language) ?? inferLanguage(projectPath)
   let deps = pkg.dependencies && typeof pkg.dependencies === 'object' ? Object.keys(pkg.dependencies) : []
 
   if (!description) {
@@ -126,7 +205,7 @@ export async function readProjectIntent(projectPath) {
   if (childPkg) {
     if (!description && typeof childPkg.description === 'string') description = childPkg.description
     if (!keywords.length && Array.isArray(childPkg.keywords)) keywords = childPkg.keywords.filter((k) => typeof k === 'string')
-    if (!language && typeof childPkg.language === 'string') language = childPkg.language
+    if (!language) language = normalizeLanguage(childPkg.language) ?? inferLanguage(child.dir)
     if (!deps.length && childPkg.dependencies && typeof childPkg.dependencies === 'object') deps = Object.keys(childPkg.dependencies)
   }
   const childRemote = child?.gitConfig ? remoteFromGitConfig(child.gitConfig) : null

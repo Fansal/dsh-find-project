@@ -23,7 +23,12 @@ export const AGENT_TOOL_DEFAULT_LIMIT = 8
 export const AGENT_TOOL_MAX_LIMIT = 20
 // m07607: how many candidates get README/issue evidence pulled for the
 // side-by-side comparison. Each one costs 2 extra GitHub requests.
-export const COMPARE_EVIDENCE_COUNT = 3
+//
+// m07952-2: kept at 2, not 3. One call already spends up to 5 search requests
+// (MAX_QUERIES), so 3 candidates made 11 — one over the anonymous budget of
+// 10/min, meaning a user without a token hit 403 on their very first call.
+// 5 + 2*2 = 9 stays inside the budget.
+export const COMPARE_EVIDENCE_COUNT = 2
 const README_EXCERPT_CHARS = 1200
 
 /** A non-positive/absent limit falls back to the default, never to zero rows. */
@@ -270,7 +275,7 @@ export function renderAgentResult(value) {
   lines.push('## 改进建议（按对我的项目的价值排序，具体可执行）')
   lines.push('每条先给结论再给依据（引用 full_name / issue 标题）；证据不足的地方明说，不要编造。')
   lines.push('')
-  lines.push('说明：本次调用 1-5 次搜索 + 前 3 个候选各 2 次材料请求（匿名限流 10 次/分钟，配置 token 后 30 次/分钟）；传 evidence: false 只要列表。')
+  lines.push('说明：本次调用 1-5 次搜索 + 前 2 个候选各 2 次材料请求（匿名限流 10 次/分钟，配置 token 后 30 次/分钟）；传 evidence: false 只要列表。')
   return lines.join('\n')
 }
 
@@ -295,11 +300,12 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       'evidence for the leading candidates, plus an explicit four-section report template ' +
       '(功能差距 / 踩坑预警 / 架构借鉴 / 改进建议) that you should fill in for the user in Chinese. ' +
       'The tool is gated by a setting and OFF by default: when disabled it returns a short notice asking the user to ' +
-      'enable it in Settings → dsh-find-project → Agent tool. ' +
+      'enable it in Settings → dsh-find-projects → Agent tool. ' +
       'Pass precise terms in `keywords` when you know better search words than the project metadata suggests ' +
       '(a domain name, Chinese terms, a product name behind the feature). ' +
-      'Each call performs 1-5 GitHub search requests plus, by default, 2 material requests for each of the top 3 candidates ' +
-      '(anonymous rate limit 10/min; with a token 30/min) — avoid speculative repeated calls. ' +
+      'Each call performs 1-5 GitHub search requests plus, by default, 2 material requests for each of the top 2 candidates ' +
+      '(anonymous rate limit 10/min; with a token 30/min) — avoid speculative repeated calls, and prefer ' +
+      '`evidence: false` when no GitHub token is configured. ' +
       'Returns up to 20 results (default 8) with stars, relevance, and repo URLs.',
     parameters: {
       path: {
@@ -317,7 +323,7 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       },
       evidence: {
         type: 'boolean',
-        description: 'Pull README + top issues for the leading candidates so you can compare them against the local project (default true). Set false for a plain list and to save 2 requests per candidate.',
+        description: 'Pull README + top issues for the leading candidates so you can compare them against the local project (default true). Set false for a plain list and to save 2 requests per candidate — recommended when no GitHub token is configured, since a full call otherwise uses 9 of the anonymous 10/min budget.',
       },
     },
     output: {

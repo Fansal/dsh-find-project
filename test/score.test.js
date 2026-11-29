@@ -28,6 +28,35 @@ test('language match outranks keyword hits alone', () => {
   assert.equal(ranked[0].full_name, 'a/jsy')
 })
 
+// m07952-1: GitHub reports "JavaScript"; manifests and configs say "js". The old
+// raw toLowerCase() comparison gave the language weight to nobody in that case,
+// which capped every relevance score at 75.
+test('language match works across short and canonical spellings', () => {
+  const shortIntent = { ...intent, language: 'js' }
+  const repos = [
+    mkRepo({ id: 'jsy', language: 'JavaScript', description: 'a markdown parser', stargazers_count: 0 }),
+    mkRepo({ id: 'py', language: 'Python', description: 'a markdown parser', stargazers_count: 0 }),
+  ]
+  const ranked = rankRepos(shortIntent, repos, 10)
+  assert.equal(ranked[0].full_name, 'a/jsy')
+  assert.equal(ranked[0].relevance > ranked[1].relevance, true)
+})
+
+test('unknown language spellings never match by accident', () => {
+  // both sides normalize to null -> raw compare, which still matches "Brainfuck"
+  const odd = [mkRepo({ id: 'odd', language: 'Brainfuck', description: 'a markdown parser', stargazers_count: 0 })]
+  const ranked = rankRepos({ ...intent, language: 'brainfuck' }, odd, 10)
+  assert.equal(ranked[0].full_name, 'a/odd')
+
+  // a null intent language must not earn the weight, and must not crash.
+  // NOTE: rankRepos writes `relevance` back onto the repo objects, so each run
+  // needs its own copies — sharing them makes the later run overwrite the first.
+  const noLanguage = rankRepos({ ...intent, language: null }, [mkRepo({ id: 'odd', language: 'JavaScript', description: 'a markdown parser', stargazers_count: 0 })], 10)
+  const matching = rankRepos({ ...intent, language: 'JavaScript' }, [mkRepo({ id: 'odd', language: 'JavaScript', description: 'a markdown parser', stargazers_count: 0 })], 10)
+  assert.equal(typeof noLanguage[0].relevance, 'number')
+  assert.equal(matching[0].relevance > noLanguage[0].relevance, true)
+})
+
 test('rankRepos honors custom weights (language weight zeroed)', () => {
   const weights = { language: 0, keywordPerHit: 5, keywordCap: 45, stars: 1, recent: 0 }
   const repos = [

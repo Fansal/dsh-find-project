@@ -4,6 +4,7 @@ import {
   AGENT_TOOL_DEFAULT_LIMIT,
   AGENT_TOOL_MAX_LIMIT,
   AGENT_TOOL_NAME,
+  COMPARE_EVIDENCE_COUNT,
   defineAgentTool,
   normalizeAgentLimit,
   parseAgentKeywords,
@@ -12,8 +13,20 @@ import {
   selfFullName,
   dropSelfRepos,
 } from '../tool.js'
+import { MAX_QUERIES } from '../query.js'
 import { ProjectError } from '../analyze.js'
 import { GithubError } from '../github.js'
+
+// ---- anonymous request budget (m07952-2) ----
+
+// The GitHub anonymous limit is 10 requests/minute. A single tool call must fit
+// inside it, otherwise a user who never configured a token gets a 403 on their
+// very first call — which is exactly what happened at 5 queries + 3 candidates.
+test('one agent call fits inside the anonymous 10/min request budget', () => {
+  const searches = MAX_QUERIES
+  const evidence = COMPARE_EVIDENCE_COUNT * 2
+  assert.equal(searches + evidence <= 10, true, `${searches} searches + ${evidence} material requests must be <= 10`)
+})
 
 // ---- limit + keyword parsing ----
 
@@ -122,17 +135,18 @@ test('runAgentSearch collects README and issue evidence for the leading candidat
     },
   })
   assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
-  // only the top 3 candidates get evidence
-  assert.equal(out.evidence.length, 3)
-  assert.deepEqual(out.evidence.map((e) => e.full_name), ['a/one', 'b/two', 'c/three'])
+  // m07952-2: only the top 2 candidates get evidence — 5 search + 2*2 = 9
+  // requests keeps a single call inside the anonymous 10/min budget.
+  assert.equal(out.evidence.length, 2)
+  assert.deepEqual(out.evidence.map((e) => e.full_name), ['a/one', 'b/two'])
   assert.match(out.evidence[0].readme_excerpt, /README body/)
   assert.equal(out.evidence[1].readme_excerpt, null) // fetch failure degrades
   assert.deepEqual(out.evidence[0].top_issues, [
     { title: 'a/one bug', comments: 3 },
     { title: 'other', comments: 1 },
   ])
-  assert.equal(seen.length, 6)
-  assert.deepEqual(seen.filter((s) => s.startsWith('readme:')), ['readme:a/one', 'readme:b/two', 'readme:c/three'])
+  assert.equal(seen.length, 4)
+  assert.deepEqual(seen.filter((s) => s.startsWith('readme:')), ['readme:a/one', 'readme:b/two'])
 })
 
 test('runAgentSearch heuristic mode passes no keywordOverride', async () => {

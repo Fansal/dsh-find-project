@@ -1,4 +1,4 @@
-import { extractKeywords, tokenize } from './intent.js'
+import { extractKeywords, normalizeLanguage, tokenize } from './intent.js'
 
 const STAR_MAX_LOG2 = Math.log2(1000001)
 
@@ -83,8 +83,17 @@ export function filterSpamRepos(repos, keywords) {
 function similarity(intent, repo, keywords, weights = DEFAULT_WEIGHTS) {
   let score = 0
 
-  if (intent.language && repo.language && intent.language.toLowerCase() === repo.language.toLowerCase()) {
-    score += weights.language
+  // m07952-1: compare canonical names on BOTH sides. GitHub reports "JavaScript"
+  // while configs and package.json say "js"; a bare toLowerCase() comparison
+  // scored 0 for every short form. Unknown names normalize to null, so fall back
+  // to the raw comparison there (null === null must NOT count as a match).
+  if (intent.language && repo.language) {
+    const mine = normalizeLanguage(intent.language)
+    const theirs = normalizeLanguage(repo.language)
+    const same = mine && theirs
+      ? mine === theirs
+      : intent.language.trim().toLowerCase() === repo.language.trim().toLowerCase()
+    if (same) score += weights.language
   }
 
   const haystack = [repo.full_name ?? '', repo.description ?? '', (repo.topics ?? []).join(' ')].join(' ')
