@@ -12,8 +12,8 @@
 // so every field below is either always present or explicitly null.
 
 import { loadConfig } from './config.js'
-import { analyzeProject, ProjectError } from './analyze.js'
-import { GithubError, fetchRepoIssues, fetchRepoReadme } from './github.js'
+import { analyzeProject } from './analyze.js'
+import { fetchRepoIssues, fetchRepoReadme } from './github.js'
 import { sanitizeText } from './query.js'
 
 export const AGENT_TOOL_NAME = 'find_similar_repos'

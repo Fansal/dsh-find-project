@@ -28,18 +28,6 @@ window.__ModuleLoader__.load({
       zh: {
         // m05875: the server reports the pool size; when it's drained show
         // this line instead of a load-more button that only yields a few.
-        'section.compare.title': '对比咨询',
-        'section.compare.desc': '开启后，面板可对相似项目拉取 README 与高频 issue，让会话模型生成四维对比报告：功能差距、踩坑预警、架构借鉴、优先级建议。',
-        'field.compare.enabled': '启用对比咨询',
-        'field.compare.enabled.hint': '关闭后面板不显示对比入口',
-        'field.compare.minStars': '候选最低星数',
-        'field.compare.minStars.hint': '只对比星数达标的项目（默认 100）',
-        'field.compare.minRelevance': '候选最低相关度',
-        'field.compare.minRelevance.hint': '0-100，只对比相关度达标的项目（默认 50）',
-        'field.compare.maxCount': '最多对比项目数',
-        'field.compare.maxCount.hint': '聚合对比时取相关度排名前 N（默认 3）',
-        'field.compare.months': '活跃窗口（月）',
-        'field.compare.months.hint': '只对比最近 N 个月内有更新的项目（默认 24）',
         // m07114: agent tool card (settings-gated, default off)
         'section.agentTool.title': 'Agent 工具',
         'section.agentTool.desc': '开启后，对话里的 agent 可直接调用 find_similar_repos 工具：为指定目录的项目搜索同类 GitHub 仓库，结果直接展示在对话中（默认关闭，开关即时生效）。',
@@ -112,18 +100,6 @@ window.__ModuleLoader__.load({
         'field.languages.hint': '逗号分隔，如 JavaScript, TypeScript；留空 = 不限',
       },
       en: {
-        'section.compare.title': 'Compare advice',
-        'section.compare.desc': 'When enabled, the panel can pull README + top issues of similar repos and let the session model draft a four-part report: feature gaps, pitfalls, architecture, priorities.',
-        'field.compare.enabled': 'Enable compare advice',
-        'field.compare.enabled.hint': 'Panel hides the compare entry when off',
-        'field.compare.minStars': 'Minimum stars',
-        'field.compare.minStars.hint': 'Only compare repos with enough stars (default 100)',
-        'field.compare.minRelevance': 'Minimum relevance',
-        'field.compare.minRelevance.hint': '0-100, only compare relevant-enough repos (default 50)',
-        'field.compare.maxCount': 'Max repos compared',
-        'field.compare.maxCount.hint': 'Aggregate compare takes the top N by relevance (default 3)',
-        'field.compare.months': 'Activity window (months)',
-        'field.compare.months.hint': 'Only compare repos updated within N months (default 24)',
         // m07114: agent tool card (settings-gated, default off)
         'section.agentTool.title': 'Agent tool',
         'section.agentTool.desc': 'When enabled, the conversation agent can call the find_similar_repos tool to search GitHub for repos similar to a local project; results appear in the conversation. Off by default; the switch takes effect immediately.',
@@ -320,18 +296,6 @@ window.__ModuleLoader__.load({
             hintKey: 'field.languages.hint',
             kind: 'csv',
           },
-        ],
-      },
-      {
-        // m05495: 对比咨询 — settings gate; thresholds mirror COMPARE_DEFAULTS
-        titleKey: 'section.compare.title',
-        descKey: 'section.compare.desc',
-        fields: [
-          { key: 'compare.enabled', labelKey: 'field.compare.enabled', hintKey: 'field.compare.enabled.hint', kind: 'bool' },
-          { key: 'compare.minStars', labelKey: 'field.compare.minStars', hintKey: 'field.compare.minStars.hint', kind: 'number' },
-          { key: 'compare.minRelevance', labelKey: 'field.compare.minRelevance', hintKey: 'field.compare.minRelevance.hint', kind: 'number' },
-          { key: 'compare.maxCount', labelKey: 'field.compare.maxCount', hintKey: 'field.compare.maxCount.hint', kind: 'number' },
-          { key: 'compare.months', labelKey: 'field.compare.months', hintKey: 'field.compare.months.hint', kind: 'number' },
         ],
       },
       {

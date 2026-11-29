@@ -46,7 +46,7 @@ function rejectForeignOrigin(req, res) {
 }
 
 /**
- * Duck-typed error mapping shared by the analyze and compare handlers:
+ * Duck-typed error mapping shared by the route handlers:
  * callers/tests may throw structurally compatible errors (status: number /
  * code: string) without sharing classes.
  */
@@ -84,17 +84,15 @@ function sendRouteError(res, e) {
 /**
  * Register the dsh-find host routes:
  *   POST /api/dsh-find/analyze  { path }  -> { repos, source } | { error: {...} }
- *   POST /api/dsh-find/compare  { path, repos } -> { report, repos } | { error: {...} } (m05495, only when runCompare is provided)
- *   POST /api/dsh-find/config   { token?, proxy?, llm?, scoring?, filters?, compare? } -> { ok: true }
+ *   POST /api/dsh-find/config   { token?, proxy?, llm?, scoring?, filters? } -> { ok: true }
  * The config route is only registered when saveConfig is provided.
- * The compare route (对比咨询) is only registered when runCompare is provided.
  * `cache` is optional ({ get(path, config), set(path, config, result) }); when
  * provided, identical analyze calls (same path + unchanged config, TTL-bound)
  * are served from cache without re-running the search or the LLM summary.
  * Guards default to the built-in implementations above; pass null to use them
  * explicitly or omit for the same effect.
  */
-export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyzeProject, runCompare, cache, guards = {} }) {
+export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyzeProject, cache, guards = {} }) {
   const rejectOrigin = guards.rejectForeignOrigin ?? rejectForeignOrigin
   const readBodyFn = guards.readBody ?? readBody
 
@@ -136,33 +134,10 @@ export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyz
 
   webServer.register({ kind: 'exact', path: '/api/dsh-find/analyze', handler: analyzeHandler })
 
-  // POST /api/dsh-find/compare { path, repos } -> { report, repos } (m05495 对比咨询).
-  // Registered only when the caller wires a runCompare implementation
-  // (index.js injects the session-model runner). Same origin guard + error
-  // surface as analyze; CompareError.code values pass through as-is.
-  if (runCompare) {
-    const compareHandler = async (req, res) => {
-      if (rejectOrigin(req, res)) return
-      try {
-        let body = {}
-        try {
-          body = JSON.parse(await readBodyFn(req))
-        } catch {
-          body = {}
-        }
-        if (!body || typeof body.path !== 'string' || !body.path) {
-          jsonRes(res, 400, { error: 'path required' })
-          return
-        }
-        const cfg = await loadConfig()
-        const out = await runCompare(body.path, Array.isArray(body.repos) ? body.repos : [], { config: cfg })
-        jsonRes(res, 200, out)
-      } catch (e) {
-        sendRouteError(res, e)
-      }
-    }
-    webServer.register({ kind: 'exact', path: '/api/dsh-find/compare', handler: compareHandler })
-  }
+  // POST /api/dsh-find/compare was removed (m09357): the compare advice
+  // surface (「对比咨询」) lost its only caller when the panel entry was
+  // dropped, and no other consumer ever emerged. The endpoint no longer
+  // exists; stale callers get the host's plain 404.
 
   // POST /api/dsh-find/config  { token?, proxy?, llm?, scoring?, filters? } -> { ok: true }
   // GET  /api/dsh-find/config  -> { config } : return the current config so the
@@ -219,10 +194,6 @@ export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyz
               ...body.filters,
               languages: Array.isArray(body.filters.languages) ? body.filters.languages : (cur.languages ?? []),
             }
-          }
-          // m05495: 对比咨询 settings card — shallow merge, sanitizeCompare on load
-          if (body.compare && typeof body.compare === 'object') {
-            merged.compare = { ...(merged.compare ?? {}), ...body.compare }
           }
           // m07114: agent tool switch — shallow merge, sanitizeAgentTool on load
           if (body.agentTool && typeof body.agentTool === 'object') {

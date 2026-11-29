@@ -180,7 +180,7 @@ export async function searchRepositories(query, opts = {}) {
   }))
 }
 
-// ---- m05495: per-repo material fetchers for compare advice (「对比咨询」) ----
+// ---- per-repo material fetchers (agent-tool evidence collection) ----
 
 /** Validate an "owner/repo" full name into an API path segment pair. */
 function repoPath(fullName) {
@@ -199,7 +199,7 @@ function ghGet(url, opts, accept = 'application/vnd.github+json') {
 
 /**
  * Fetch a repo's README as raw text (Accept: vnd.github.raw). 404 (no README)
- * surfaces as GithubError status 404 — compare.js treats any failure as
+ * surfaces as GithubError status 404 — tool.js treats any failure as
  * "no material" and keeps going with metadata only.
  */
 export async function fetchRepoReadme(fullName, opts = {}) {

@@ -7,13 +7,12 @@ DSH 插件：一键识别当前会话的项目，自动在 GitHub 上找同类�
 并把结果整理成与**本项目逐条对比**的中文报告（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议）。
 
 搜索能力也以 **Host API** 的形式开放（`POST /api/dsh-find/analyze` 支持 `limit` / `sort` 逐调用覆盖，
-`sort` 可取 `relevance` / `stars` / `updated`）；设置页可开启 **对比咨询**，让会话模型读同类仓库的
-README 与高频 issue，生成「功能差距 / 踩坑预警 / 架构借鉴 / 优先级建议」四维中文报告
-（`POST /api/dsh-find/compare`）。
+`sort` 可取 `relevance` / `stars` / `updated`）。
 界面文案中英双语（跟随 DSH 语言设置）。英文 quickstart 见下方 [English](#english)。
 
-> 早期版本提供过带结果列表的面板 UI（排序切换 / 加载更多 / 卡片对比按钮）。该入口已按需求移除，
-> 面板代码同步删除，现在唯一的交互入口是对话里的 agent 工具与 Host API。
+> 早期版本提供过带结果列表的面板 UI（排序切换 / 加载更多 / 卡片对比按钮）与「对比咨询」报告链路。
+> 这些入口与代码已先后移除（m07454 删面板入口、m09357 删对比链路），现在唯一的交互入口是
+> 对话里的 agent 工具与 Host API。
 
 ## English
 
@@ -50,10 +49,6 @@ repositories on GitHub in one click.
 - **Host API** (`POST /api/dsh-find/analyze`): per-call `limit` / `sort` overrides
   (`relevance` / `stars` / `updated`), no UI needed.
 - **Bilingual UI** (English / 中文) following the DSH language setting.
-- **Compare advice** (opt-in): the session model reads each candidate repo's README + top
-  issues and writes a four-part Chinese advice report for your project (feature gaps /
-  pitfalls / architecture / priorities). Off by default — enable it in settings; call it via
-  `POST /api/dsh-find/compare`.
 - **Agent tool** `find_similar_repos` (opt-in): when enabled in settings, the conversation
   agent can call the tool for any local project directory. The output is a **comparison brief** —
   your project's profile, the ranked candidates, and README + top-issue evidence for the top 2 —
@@ -94,7 +89,6 @@ Config file: `~/.dsh/dsh-find.config.json` (edited from the settings page):
 | `sort` | Default result order: `relevance` / `stars` / `updated` |
 | `scoring.weights` | `language`(25) / `keywordPerHit`(5) / `keywordCap`(45) / `stars`(20) / `recent`(10) |
 | `filters.minStars` / `excludeForks` / `excludeArchived` / `languages` | Result filters |
-| `compare.*` | Compare advice: `enabled`(false) / `minStars`(100) / `minRelevance`(50) / `maxCount`(3) / `months`(24) |
 | `agentTool.enabled` | Conversation-agent tool `find_similar_repos` (default off; effective immediately, no restart) |
 
 ## 安装
@@ -145,7 +139,7 @@ robocopy "D:\path\to\dsh-find" ^
 
 1. 打开一个项目里的会话（cwd 即项目根更准）。
 2. 把输入框旁的「找项目」开关打开（默认关闭）——之后在对话里让 agent「找同类项目」或「和同类项目对比一下、我该改什么」即可，它会调用 `find_similar_repos` 并输出中文对比报告（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议），也可显式指定目录。
-3. 除了对话，也可以直接调 Host API：`POST /api/dsh-find/analyze`（body `{ path, limit?, sort? }`）拿结果列表，`POST /api/dsh-find/compare`（body `{ path, repos }`）拿四维对比报告。
+3. 除了对话，也可以直接调 Host API：`POST /api/dsh-find/analyze`（body `{ path, limit?, sort? }`）拿结果列表。
 4. 配置在 **DSH 设置 → dsh-find-projects** 页面填写（token / 代理 / LLM / 结果数量与排序 / 评分权重 / 结果过滤，分组展示，带当前值回显）。
 
 结果说明：
@@ -153,7 +147,6 @@ robocopy "D:\path\to\dsh-find" ^
 - **相关度 0-100**：按当前评分权重归一化（调整权重后重新搜索即更新）。语言分按扩展名/依赖推断，短名（`js`）会自动映射成 GitHub 全名（`JavaScript`）。
 - **中文简介**：摘要由**会话当前使用的模型**自动生成中文简介（无需配置；会话模型不可用时自动回退为仓库原文摘要；点摘要行可展开查看英文原文）。
 - **搜索词怎么来**：先把项目意图（name / keywords / description / language / deps）分词成关键词——同一套分词器也用于打分，所以中文描述能参与匹配；关键词按来源加权（项目名 ×3 > keywords ×2 > 描述 ×1）取前 8 个。因为 GitHub 搜索是 AND 语义，一条 query 塞满关键词必然 0 命中，所以最多发 5 条精度递减的查询：① 项目名 + 4 个描述实词 → ② 仅项目名（工作马）→ ③ 关键词 3 个一组（`in:description,topics`，最多 2 组）→ ④ 前两个关键词的宽查询（去掉 `language:` 限定，接住写在别的语言里的同类）→ ⑤ 依赖共现（`in:readme`，超上限时先丢）。
-- **对比咨询**：设置页「对比咨询」开关打开后，`analyze` 结果会携带 `compareCandidates`（相关度 ≥ 50、星数 ≥ 100、近 24 个月有更新、最多 3 个，全部可在设置里调）。把候选传给 `POST /api/dsh-find/compare`（body `{ path, repos }`），插件拉取这些仓库的 README 与高频 issue，由会话模型生成中文四维报告——**功能差距 / 踩坑预警 / 架构借鉴 / 优先级建议**。开关关闭时路由返回 `compare-disabled`。
 - **Agent 工具**：设置页「Agent 工具」开关（或输入框旁的「找项目」快捷开关）打开后，对话里的 agent 可以直接调用 `find_similar_repos` 工具——传 `{ path, keywords?, limit?, evidence? }` 为任意本地项目目录搜同类 GitHub 仓库。**输出不是单纯的列表，而是对比简报**：先给「本项目」画像（描述 / 关键词 / 主要依赖 / 仓库 / 实际识别目录），再列同类候选（星数 / 相关度 / 语言 / 更新 / topics / 链接），并为前 2 个候选各拉一段 README 摘要与高频 issue 作证据；末尾附固定四节模板，agent 据此输出中文报告——**功能差距 / 踩坑预警 / 架构借鉴 / 改进建议**（每条先结论后依据，证据不足要明说）。agent 自带的关键词会替换启发式提取（适合 agent 比插件更懂项目语境的场景）。每次调用最多发 5 次搜索 + 前 2 候选各 2 次材料请求 = 9 次，正好落在匿名 10 次/分钟以内（`evidence: false` 可再省掉材料请求、只要列表）；结果上限 20 条（默认 8）；开关默认关闭，打开即时生效、无需重启。**打开后每轮对话开始时会自动提醒 agent 调用一次**（关掉即刻停止），因此不必每次手动说「找同类项目」。
 
 ## 配置
@@ -176,11 +169,6 @@ robocopy "D:\path\to\dsh-find" ^
 | `filters.excludeForks` | `true` 时排除 fork 仓库 |
 | `filters.excludeArchived` | `true`（默认）时排除已归档仓库——滤掉 "Moved to …" 这类已迁移的空壳仓库 |
 | `filters.languages` | 语言白名单数组（如 `["JavaScript","TypeScript"]`），非空时只保留命中语言 |
-| `compare.enabled` | **对比咨询**开关（默认关）。打开后 analyze 结果携带 `compareCandidates`，可传给 `POST /api/dsh-find/compare` |
-| `compare.minStars` | 对比候选最低星数（默认 100） |
-| `compare.minRelevance` | 对比候选最低相关度（默认 50） |
-| `compare.maxCount` | 对比最多聚合仓库数（默认 3，上限 10） |
-| `compare.months` | 对比候选须在最近 N 个月内有更新（默认 24） |
 | `agentTool.enabled` | **Agent 工具**开关（默认关）。打开后对话里的 agent 可调用 `find_similar_repos`，结果展示在对话中，且**每轮对话自动触发一次**；即时生效无需重启 |
 
 LLM 行为：
@@ -188,7 +176,6 @@ LLM 行为：
 - `mode='dsh'`（默认）：**查询词提炼与结果简介都走会话模型**（host `ctx.get('llm')` + `agentDefaultModel`）——
   搜索词由会话模型按项目意图提炼（1-3 条英文查询词），结果简介生成中文一句话总结，随会话当前模型变化；
   会话模型不可用时静默回退为启发式搜索词 / 仓库原文摘要。
-- 对比咨询的报告同样由会话模型生成（`dsh` 模式）；模型不可用时接口返回 `compare-model`，对比结果不进缓存。
 - analyze 响应里的 `source` 字段标注搜索词来源：`heuristic`（启发式）或 `llm`（模型提炼）。
 
 ## 限流说明

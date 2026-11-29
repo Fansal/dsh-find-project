@@ -79,7 +79,7 @@ const okAnalyze = async (path, opts) => {
       updated_at: '2026-11-01T12:00:00Z', topics: ['t1', 't2', 't3', 't4', 't5', 't6'],
     }],
     source: 'heuristic', nameSource: 'pkg', limit: 8, totalPool: 9,
-    detectedPath: null, compareCandidates: [], projectName: 'proj', projectLanguage: 'JavaScript',
+    detectedPath: null, projectName: 'proj', projectLanguage: 'JavaScript',
     projectDescription: 'a proj', projectKeywords: ['proj'], projectDeps: ['undici'], projectRemote: 'https://github.com/a/proj.git',
   }
 }

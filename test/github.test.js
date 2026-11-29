@@ -81,7 +81,7 @@ test('tls error also recognized via cause chain (err.message form)', async () =>
   await assert.rejects(() => searchRepositories('x', { fetchImpl }), (e) => e instanceof GithubError && e.status === 'tls')
 })
 
-// ---- m05495: material fetchers for compare advice ----
+// ---- material fetchers (agent-tool evidence collection) ----
 
 import { fetchRepoReadme, fetchRepoIssues } from '../github.js'
 
