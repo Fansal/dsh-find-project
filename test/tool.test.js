@@ -316,3 +316,59 @@ test('defineAgentTool builds the find_similar_repos definition via the injected 
 test('defineAgentTool throws without defineTool', () => {
   assert.throws(() => defineAgentTool({}))
 })
+
+// ---- result cache (m08472-2) ----
+
+/**
+ * Cache stand-in with the same contract as cache.js. Entries are kept per
+ * (key, signature) so a test can observe which shapes were requested; the real
+ * cache keeps one slot per key and evicts on signature change.
+ */
+function stubCache() {
+  const map = new Map()
+  const slot = (k, sig) => `${k}|${JSON.stringify(sig)}`
+  return {
+    get: (k, sig) => (map.has(slot(k, sig)) ? map.get(slot(k, sig)) : null),
+    set: (k, sig, value) => { map.set(slot(k, sig), value) },
+    size: () => map.size,
+  }
+}
+
+test('runAgentSearch serves a repeat call from the cache', async () => {
+  const cache = stubCache()
+  let calls = 0
+  const analyze = async (path, opts) => { calls += 1; return okAnalyze(path, opts) }
+  const opts = { config: { agentTool: { enabled: true } }, analyze, cache }
+  const first = await runAgentSearch({ path: 'D:/p', evidence: false }, opts)
+  const second = await runAgentSearch({ path: 'D:/p', evidence: false }, opts)
+  assert.equal(calls, 1, 'the second call must not hit GitHub again')
+  assert.deepEqual(second, first)
+  assert.equal(cache.size(), 1)
+})
+
+test('runAgentSearch caches per path, keywords, limit and evidence', async () => {
+  const cache = stubCache()
+  let calls = 0
+  const analyze = async (path, opts) => { calls += 1; return okAnalyze(path, opts) }
+  const opts = { config: { agentTool: { enabled: true } }, analyze, cache }
+  await runAgentSearch({ path: 'D:/p', evidence: false }, opts)
+  await runAgentSearch({ path: 'D:/p', keywords: 'a', evidence: false }, opts)
+  await runAgentSearch({ path: 'D:/p', limit: 3, evidence: false }, opts)
+  await runAgentSearch({ path: 'D:/q', evidence: false }, opts)
+  assert.equal(calls, 4, 'a different path/keywords/limit/evidence shape must not be served from another entry')
+  // repeating an exact shape is a hit
+  await runAgentSearch({ path: 'D:/p', keywords: 'a', evidence: false }, opts)
+  assert.equal(calls, 4)
+})
+
+test('runAgentSearch does not cache the disabled or bad-path notices', async () => {
+  const cache = stubCache()
+  await runAgentSearch({ path: 'D:/p' }, { config: { agentTool: { enabled: false } }, cache })
+  await runAgentSearch({}, { config: { agentTool: { enabled: true } }, cache })
+  assert.equal(cache.size(), 0)
+})
+
+test('runAgentSearch works without a cache', async () => {
+  const out = await runAgentSearch({ path: 'D:/p', evidence: false }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze })
+  assert.equal(out.enabled, true)
+})

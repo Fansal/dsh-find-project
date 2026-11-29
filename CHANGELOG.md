@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Per-turn auto trigger** (m08472-1): with the agent tool enabled, the plugin now hooks
+  `agent/pre-step` and appends one reminder message per turn telling the model to call
+  `find_similar_repos` for the current project directory. Turning the setting off stops it
+  immediately (the config is read on every step, no restart). The reminder is injected only on
+  the first step of a turn, never for subagents, never twice in the same turn, and any failure
+  in the hook is swallowed so it can never break the conversation.
+- **Result cache for the agent tool** (m08472-2): `runAgentSearch` now shares the same
+  signature-aware cache as the host route (10-minute TTL, keyed by path + keywords + limit +
+  evidence + config snapshot), so asking twice in one session costs one set of requests.
+- **Retry and rate-limit hints** (m08472-2): a retryable GitHub response (`429` / `5xx`) is
+  retried once when the advised wait is short (`Retry-After` or `x-ratelimit-reset`, ≤3s);
+  a longer wait is surfaced immediately with `retryAfterMs` so the caller can say
+  「（限流，约 N 秒后恢复）」 instead of blocking the conversation.
+
 ### Fixed
 
 - **Language scoring was structurally unreachable** (m07952-1): `readProjectIntent` only read

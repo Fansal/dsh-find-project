@@ -7,7 +7,8 @@ import { analyzeProject } from './analyze.js'
 import { runCompare } from './compare.js'
 import { sessionModelSummaries, sessionModelQueries, sessionModelCompare } from './llm.js'
 import { createResultCache } from './cache.js'
-import { defineAgentTool } from './tool.js'
+import { defineAgentTool, runAgentSearch } from './tool.js'
+import { registerAutoTrigger } from './auto.js'
 
 export const name = 'dsh-find-project'
 export const inject = ['webServer', 'tools']
@@ -49,7 +50,8 @@ async function loadDshTools() {
 }
 
 /** Fire-and-forget registration; logs every outcome into the DSH log file. */
-function registerAgentTool(ctx) {
+function registerAgentTool(ctx, { cache, loadConfig }) {
+  const state = { ready: false }
   void (async () => {
     try {
       const mod = await loadDshTools()
@@ -62,12 +64,17 @@ function registerAgentTool(ctx) {
         console.warn('[dsh-find:agentTool] host tools service unavailable — find_similar_repos not registered')
         return
       }
-      ctx.tools.register(defineAgentTool({ defineTool }))
+      // m08472-2: the tool shares the route path's result cache, so the
+      // per-turn auto trigger re-uses a search instead of re-spending quota.
+      const runSearch = (args) => runAgentSearch(args, { cache, loadConfig })
+      ctx.tools.register(defineAgentTool({ defineTool, runSearch }))
+      state.ready = true
       console.warn('[dsh-find:agentTool] find_similar_repos registered (settings-gated, default off)')
     } catch (e) {
       console.warn('[dsh-find:agentTool] registration failed:', e?.message ?? String(e))
     }
   })()
+  return state
 }
 
 /**
@@ -151,5 +158,11 @@ export function apply(ctx) {
   // m07114: agent tool (settings-gated, default off) — registration happens
   // whenever dsh-tools resolves; the per-call config gate keeps the switch
   // instant.
-  registerAgentTool(ctx)
+  const toolState = registerAgentTool(ctx, { cache, loadConfig })
+
+  // m08472: with the switch on, nudge the model once per turn to call the tool
+  // for the session's project directory. Gated on the same setting, so turning
+  // it off stops the reminders immediately. ctx.on is fiber-owned (disposed
+  // with the plugin), so no extra effect wrapper is needed.
+  registerAutoTrigger(ctx, { loadConfig, isReady: () => toolState.ready })
 }

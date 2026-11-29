@@ -1,10 +1,18 @@
 {
   "name": "dsh-find-project",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH plugin: identify the current project and find similar GitHub repositories.",
   "type": "module",
   "license": "MIT",
   "main": "./index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Fansal/dsh-find-project.git"
+  },
+  "homepage": "https://github.com/Fansal/dsh-find-project#readme",
+  "bugs": {
+    "url": "https://github.com/Fansal/dsh-find-project/issues"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -14,6 +22,7 @@
     "*.js",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "keywords": [

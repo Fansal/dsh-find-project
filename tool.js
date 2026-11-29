@@ -119,7 +119,7 @@ export async function runAgentSearch(args, opts = {}) {
   if (config.agentTool?.enabled !== true) {
     return {
       enabled: false,
-      message: 'dsh-find-project 的同类搜索工具当前在设置中被关闭（设置 → dsh-find-project → Agent 工具）。开启后无需重启即可再次调用。',
+      message: 'dsh-find-projects 的同类搜索工具当前在设置中被关闭（设置 → dsh-find-projects → Agent 工具）。开启后无需重启即可再次调用。',
     }
   }
   const path = typeof args?.path === 'string' ? args.path.trim() : ''
@@ -132,13 +132,24 @@ export async function runAgentSearch(args, opts = {}) {
   }
   const keywords = parseAgentKeywords(args?.keywords)
   const analyze = opts.analyze ?? analyzeProject
+  const limit = normalizeAgentLimit(args?.limit)
   // m07607: the comparison is the point of the tool now, so evidence is
   // collected by default; `evidence: false` still gives the plain list and
   // saves the extra 2 requests per candidate.
   const wantEvidence = args?.evidence !== false
+  // m08472-2: the per-turn auto trigger would otherwise re-spend the whole
+  // GitHub budget on every message. Same cache as the route path (10 min TTL,
+  // config snapshot in the key), plus the search shape (keywords/limit/evidence).
+  const cache = opts.cache ?? null
+  const cacheKey = `agent:${path}`
+  const cacheSignature = { keywords, limit, evidence: wantEvidence, config }
+  if (cache) {
+    const hit = cache.get(cacheKey, cacheSignature)
+    if (hit) return hit
+  }
   try {
     const out = await analyze(path, {
-      config: { ...config, limit: normalizeAgentLimit(args?.limit) },
+      config: { ...config, limit },
       keywordOverride: keywords.length ? keywords : undefined,
       deps: opts.deps,
     })
@@ -156,7 +167,7 @@ export async function runAgentSearch(args, opts = {}) {
       topics: Array.isArray(r.topics) ? r.topics.slice(0, 5) : [],
     })), ownRemote)
     const evidence = wantEvidence ? await collectEvidence(repos, config, opts) : []
-    return {
+    const result = {
       enabled: true,
       project: {
         name: out.projectName ?? null,
@@ -174,6 +185,8 @@ export async function runAgentSearch(args, opts = {}) {
       repos,
       evidence,
     }
+    if (cache) cache.set(cacheKey, cacheSignature, result)
+    return result
   } catch (e) {
     if (e && typeof e.code === 'string') {
       const messages = {
@@ -301,6 +314,8 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       '(功能差距 / 踩坑预警 / 架构借鉴 / 改进建议) that you should fill in for the user in Chinese. ' +
       'The tool is gated by a setting and OFF by default: when disabled it returns a short notice asking the user to ' +
       'enable it in Settings → dsh-find-projects → Agent tool. ' +
+      'When the setting is enabled, this plugin also injects a reminder at the start of each turn asking you to call ' +
+      'this tool for the current project — call it then, unless the turn is clearly unrelated. ' +
       'Pass precise terms in `keywords` when you know better search words than the project metadata suggests ' +
       '(a domain name, Chinese terms, a product name behind the feature). ' +
       'Each call performs 1-5 GitHub search requests plus, by default, 2 material requests for each of the top 2 candidates ' +

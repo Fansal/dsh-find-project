@@ -155,7 +155,7 @@ test('readProjectIntent does not adopt an enclosing project (m03531)', async () 
 })
 
 // m03591: the opposite direction — a container dir that holds the real project
-// one level DOWN (e.g. D:\\01dsh\\plugin\\find holding find\\dsh-find) should be
+// one level DOWN (e.g. /work/playground holding playground/my-app) should be
 // recognised from that child. Only immediate children; hidden / dependency
 // dirs are skipped; a child that is a git repo wins over a plain package.json.
 function writeChildPkg(root, childName, pkg, opts = {}) {

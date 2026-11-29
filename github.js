@@ -1,8 +1,11 @@
 export class GithubError extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryAfterMs = null) {
     super(message)
     this.name = 'GithubError'
     this.status = status
+    // m08472-2: when GitHub tells us when to come back, carry it so callers can
+    // say "try again in N seconds" instead of a bare "rate limited".
+    if (retryAfterMs !== null) this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -23,6 +26,50 @@ const TLS_CODES = new Set([
   'CERT_NOT_YET_VALID',
   'ERR_TLS_CERT_ALTNAME_INVALID',
 ])
+
+// m08472-2: GitHub answers 403 for the primary/secondary rate limit and 429 for
+// secondary limits; a short burst is common when several queries fire at once.
+// Retry ONCE, and only when the wait is short enough that the user is not left
+// staring at a spinner — a long wait is reported as a hint instead of blocking.
+const MAX_RETRY_WAIT_MS = 3000
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+
+/** GitHub's own advice on when to come back, in ms (null when it says nothing). */
+function retryAfterMs(res) {
+  const seconds = res?.headers?.get?.('retry-after')
+  if (seconds != null) {
+    const n = Number(seconds)
+    if (Number.isFinite(n) && n >= 0) return Math.round(n * 1000)
+  }
+  const reset = res?.headers?.get?.('x-ratelimit-reset')
+  if (reset != null) {
+    const at = Number(reset)
+    if (Number.isFinite(at)) return Math.max(0, at * 1000 - Date.now())
+  }
+  return null
+}
+
+/** Wait before retrying this response, or null when it should not be retried. */
+function retryDelayFor(res) {
+  const advised = retryAfterMs(res)
+  if (advised !== null) return advised
+  // 5xx without advice: one short pause usually clears a blip.
+  if (RETRYABLE_STATUS.has(res.status)) return 500
+  // 403 without advice = anonymous quota exhausted; waiting is guesswork.
+  return null
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** "（限流，约 12 秒后恢复）" — a hint the caller can show instead of retrying. */
+export function rateLimitHint(err) {
+  const ms = err?.retryAfterMs
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return `（限流，约 ${seconds} 秒后恢复）`
+}
 
 function isTlsError(err) {
   const codes = [err?.cause?.code, err?.code]
@@ -69,41 +116,55 @@ async function rawFetch(url, init, proxy, tlsAllowUnauthorized) {
   return globalThis.fetch(url, init)
 }
 
-export async function searchRepositories(query, opts = {}) {
-  const { token, proxy, fetchImpl, tlsAllowUnauthorized } = opts
-  const url = 'https://api.github.com/search/repositories?q=' + encodeURIComponent(query) + '&per_page=20&sort=stars'
+/**
+ * One GET with the plugin's error surface (tls / network / status).
+ *
+ * m08472-2: a retryable response is retried exactly once, and only when the
+ * advised wait is short (MAX_RETRY_WAIT_MS). When the wait is longer, the
+ * response is thrown with `retryAfterMs` attached so the caller can tell the
+ * user how long to wait rather than blocking the conversation on a sleep.
+ */
+async function request(url, opts = {}, accept = 'application/vnd.github+json') {
   const headers = {
-    Accept: 'application/vnd.github+json',
+    Accept: accept,
     'X-GitHub-Api-Version': '2022-11-28',
   }
-  if (token) headers.Authorization = `Bearer ${token}`
+  if (opts.token) headers.Authorization = `Bearer ${opts.token}`
+  const init = { method: 'GET', headers }
+  const sleep = opts.sleep ?? defaultSleep
+  const send = () => (opts.fetchImpl ? opts.fetchImpl(url, init) : rawFetch(url, init, opts.proxy, opts.tlsAllowUnauthorized))
 
   let res
-  try {
-    const init = { method: 'GET', headers }
-    if (fetchImpl) {
-      res = await fetchImpl(url, init)
-    } else {
-      res = await rawFetch(url, init, proxy, tlsAllowUnauthorized)
-    }
-  } catch (err) {
-    if (isTlsError(err)) {
-      throw new GithubError('tls', `network-tls: ${err?.cause?.code ?? err?.message ?? String(err)}（HTTPS 证书校验失败）`)
-    }
-    throw new GithubError(0, `network: ${err?.message ?? String(err)}`)
-  }
-
-  if (!res.ok) {
-    let message = `GitHub API error ${res.status}`
+  for (let attempt = 0; ; attempt += 1) {
     try {
-      const body = await res.json()
-      if (body && typeof body.message === 'string') message = body.message
-    } catch {
-      /* keep default message */
+      res = await send()
+    } catch (err) {
+      if (isTlsError(err)) {
+        throw new GithubError('tls', `network-tls: ${err?.cause?.code ?? err?.message ?? String(err)}（HTTPS 证书校验失败）`)
+      }
+      throw new GithubError(0, `network: ${err?.message ?? String(err)}`)
     }
-    throw new GithubError(res.status, message)
+    if (res.ok || attempt > 0) break
+    const delay = retryDelayFor(res)
+    if (delay === null || delay > MAX_RETRY_WAIT_MS) break
+    await sleep(delay)
   }
+  if (res.ok) return res
 
+  const hint = retryAfterMs(res)
+  let message = `GitHub API error ${res.status}`
+  try {
+    const body = await res.json()
+    if (body && typeof body.message === 'string') message = body.message
+  } catch {
+    /* keep default message */
+  }
+  throw new GithubError(res.status, message, hint)
+}
+
+export async function searchRepositories(query, opts = {}) {
+  const url = 'https://api.github.com/search/repositories?q=' + encodeURIComponent(query) + '&per_page=20&sort=stars'
+  const res = await request(url, opts)
   const data = await res.json()
   const items = Array.isArray(data.items) ? data.items : []
   return items.map((r) => ({
@@ -132,25 +193,8 @@ function repoPath(fullName) {
 }
 
 /** Shared GET plumbing for the material fetchers (same error surface as search). */
-async function ghGet(url, opts, accept = 'application/vnd.github+json') {
-  const headers = {
-    Accept: accept,
-    'X-GitHub-Api-Version': '2022-11-28',
-  }
-  if (opts?.token) headers.Authorization = `Bearer ${opts.token}`
-  let res
-  try {
-    const init = { method: 'GET', headers }
-    if (opts?.fetchImpl) res = await opts.fetchImpl(url, init)
-    else res = await rawFetch(url, init, opts?.proxy, opts?.tlsAllowUnauthorized)
-  } catch (err) {
-    if (isTlsError(err)) {
-      throw new GithubError('tls', `network-tls: ${err?.cause?.code ?? err?.message ?? String(err)}（HTTPS 证书校验失败）`)
-    }
-    throw new GithubError(0, `network: ${err?.message ?? String(err)}`)
-  }
-  if (!res.ok) throw new GithubError(res.status, `GitHub API error ${res.status}`)
-  return res
+function ghGet(url, opts, accept = 'application/vnd.github+json') {
+  return request(url, opts ?? {}, accept)
 }
 
 /**

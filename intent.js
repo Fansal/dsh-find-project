@@ -122,7 +122,7 @@ function inferLanguage(projectPath) {
 }
 
 // m03591: container dirs hold the real project one level DOWN (e.g.
-// D:\01dsh\plugin\find holding find\dsh-find). Scan immediate children only;
+// /work/playground holding playground/my-app). Scan immediate children only;
 // skip hidden and dependency dirs. A child that is a git repo wins over a
 // plain package.json, so the repo (not a scratch package) is adopted.
 const SKIP_CHILD_DIRS = new Set(['node_modules', 'vendor', 'dist', 'build', 'target', 'out', '.git'])
@@ -195,8 +195,8 @@ export async function readProjectIntent(projectPath) {
   const remote = gitConfig ? remoteFromGitConfig(gitConfig) : null
 
   // m03591: this dir has no markers of its own, but it may be a container
-  // holding the real project one level down (e.g. D:\01dsh\plugin\find with
-  // find\dsh-find). Adopt that immediate child instead of searching a bare
+  // holding the real project one level down (e.g. /work/playground with
+  // playground/my-app). Adopt that immediate child instead of searching a bare
   // container name. Ancestor adoption stays removed (m03531).
   let child = null
   if (!pkgRaw && !gitConfig) child = findChildProject(projectPath)

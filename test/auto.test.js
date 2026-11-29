@@ -1,0 +1,139 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { buildAutoReminder, registerAutoTrigger, AUTO_SOURCE } from '../auto.js'
+
+const CWD = 'D:\\works\\my-app'
+
+/** Capture the pre-step handler the plugin registers. */
+function harness({ enabled = true, ready = true, loadThrows = false } = {}) {
+  let handler = null
+  let registered = null
+  const ctx = {
+    on(event, fn, opts) {
+      registered = { event, opts }
+      handler = fn
+    },
+  }
+  registerAutoTrigger(ctx, {
+    loadConfig: async () => {
+      if (loadThrows) throw new Error('boom')
+      return { agentTool: { enabled } }
+    },
+    isReady: () => ready,
+  })
+  const run = async (payload, decision = { kind: 'continue', messages: [] }) => {
+    let called = 0
+    const out = await handler(payload, async () => {
+      called += 1
+      return decision
+    })
+    return { out, called, decision }
+  }
+  return { ctx, registered, run, get handler() { return handler } }
+}
+
+function payload(over = {}) {
+  return {
+    agent: { session: { header: { cwd: CWD } } },
+    turn: 1,
+    step: 1,
+    signal: { aborted: false },
+    ...over,
+  }
+}
+
+test('buildAutoReminder names the tool, the directory and the opt-out rule', () => {
+  const msg = buildAutoReminder(CWD)
+  assert.equal(msg.role, 'user')
+  assert.match(msg.id, /^dsh-find-auto-/)
+  assert.equal(msg.source.kind, AUTO_SOURCE)
+  const text = msg.content[0].text
+  assert.match(text, /find_similar_repos/)
+  assert.ok(text.includes(CWD))
+  assert.match(text, /无关/)
+  assert.match(text, /四节/)
+})
+
+test('registerAutoTrigger hooks agent/pre-step with prepend', () => {
+  const { registered } = harness()
+  assert.equal(registered.event, 'agent/pre-step')
+  assert.deepEqual(registered.opts, { prepend: true })
+})
+
+test('appends one reminder when the switch is on', async () => {
+  const { run } = harness()
+  const { out, called } = await run(payload())
+  assert.equal(called, 1)
+  assert.equal(out.messages.length, 1)
+  assert.match(out.messages[0].id, /^dsh-find-auto-/)
+  assert.equal(out.kind, 'continue')
+})
+
+test('does nothing when the switch is off', async () => {
+  const { run } = harness({ enabled: false })
+  const { out } = await run(payload())
+  assert.deepEqual(out.messages, [])
+})
+
+test('only nudges on the first step of a turn', async () => {
+  const { run } = harness()
+  const { out } = await run(payload({ step: 2 }))
+  assert.deepEqual(out.messages, [])
+})
+
+test('never nudges inside subagent sessions', async () => {
+  const { run } = harness()
+  const { out } = await run(payload({ agent: { session: { header: { cwd: CWD, origin: 'subagent' } } } }))
+  assert.deepEqual(out.messages, [])
+})
+
+test('skips sessions without an absolute cwd', async () => {
+  const { run } = harness()
+  for (const cwd of [undefined, '', 'relative/dir']) {
+    const { out } = await run(payload({ agent: { session: { header: cwd === undefined ? {} : { cwd } } } }))
+    assert.deepEqual(out.messages, [], `cwd=${String(cwd)}`)
+  }
+})
+
+test('does not duplicate the reminder inside one turn', async () => {
+  const { run } = harness()
+  const first = await run(payload())
+  const again = await run(payload(), first.out)
+  assert.equal(again.out.messages.length, 1)
+})
+
+test('leaves a rejected decision untouched', async () => {
+  const { run } = harness()
+  const { out, called } = await run(payload(), { kind: 'reject', messages: [] })
+  assert.equal(called, 1)
+  assert.equal(out.kind, 'reject')
+  assert.deepEqual(out.messages, [])
+})
+
+test('skips an aborted signal', async () => {
+  const { run } = harness()
+  const { out } = await run(payload({ signal: { aborted: true } }))
+  assert.deepEqual(out.messages, [])
+})
+
+test('skips while the tool is not registered', async () => {
+  const { run } = harness({ ready: false })
+  const { out } = await run(payload())
+  assert.deepEqual(out.messages, [])
+})
+
+test('a throwing config load never breaks the step', async () => {
+  const { run } = harness({ loadThrows: true })
+  const { out } = await run(payload())
+  assert.deepEqual(out.messages, [])
+})
+
+test('missing next() result does not throw', async () => {
+  const { handler } = harness()
+  const out = await handler(payload(), async () => undefined)
+  assert.equal(out, undefined)
+})
+
+test('registerAutoTrigger tolerates a ctx without on()', () => {
+  assert.doesNotThrow(() => registerAutoTrigger({}, { loadConfig: async () => ({}) }))
+})
