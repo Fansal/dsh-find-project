@@ -22,5 +22,7 @@ jobs:
       - name: Syntax check
         run: |
           for f in *.js; do node --check "$f"; done
+      - name: Lint
+        run: npm run lint
       - name: Unit tests
         run: npm test

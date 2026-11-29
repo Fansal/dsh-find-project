@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **对比咨询 (Compare advice)** — dropped before it ever shipped a release. The panel entry
+  was already removed with the panel (m07454); this removes the remaining surface with no
+  caller left: `compare.js` and the `POST /api/dsh-find/compare` route, the
+  `compareCandidates` analyze field, the `compare.*` config section and its settings card,
+  and the session-model prompt builder (`buildComparePrompt` / `sessionModelCompare`).
+
+## [0.2.0] - 2026-11-29
+
 ### Added
 
 - **Per-turn auto trigger** (m08472-1): with the agent tool enabled, the plugin now hooks
@@ -90,14 +100,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Chinese result summaries; unavailable models fall back to heuristic queries silently.
 - Settings-page card "结果数量与排序" (result count + default sort) with persisted `limit`
   and `sort` config keys.
-- **对比咨询 (Compare advice)** — opt-in via the new "对比咨询" settings card. When
-  `compare.enabled` is on, `/api/dsh-find/analyze` carries `compareCandidates` (thresholds:
-  `minStars` 100 / `minRelevance` 50 / `maxCount` 3 / `months` 24, all configurable);
-  callers pass those candidates to `POST /api/dsh-find/compare`. New
-  `POST /api/dsh-find/compare` reads the current project intent fresh, pulls each repo's
-  README + top issues (single failures degrade to metadata-only), and the session model
-  writes a four-part Chinese report: 功能差距 / 踩坑预警 / 架构借鉴 / 优先级建议.
-  Errors surface as `compare-disabled` / `compare-model` / `compare-empty`.
 - CHANGELOG and English quick-start section in the README.
 
 ### Changed
