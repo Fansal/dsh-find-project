@@ -136,7 +136,11 @@ export async function runAgentSearch(args, opts = {}) {
   // m07607: the comparison is the point of the tool now, so evidence is
   // collected by default; `evidence: false` still gives the plain list and
   // saves the extra 2 requests per candidate.
-  const wantEvidence = args?.evidence !== false
+  // m09636: without a token the default flips to OFF — the anonymous 10/min
+  // budget cannot afford 9 requests per call (Nagi-ovo's tracker documents
+  // exactly this 403 spiral). Explicit true/false always wins.
+  const hasToken = typeof config.token === 'string' && config.token.trim() !== ''
+  const wantEvidence = args?.evidence === true ? true : args?.evidence === false ? false : hasToken
   // m08472-2: the per-turn auto trigger would otherwise re-spend the whole
   // GitHub budget on every message. Same cache as the route path (10 min TTL,
   // config snapshot in the key), plus the search shape (keywords/limit/evidence).
@@ -218,7 +222,7 @@ export async function runAgentSearch(args, opts = {}) {
  * current project's profile, the ranked candidates, and README/issue evidence
  * for the leaders, then tells the agent exactly which four sections to write.
  */
-export function renderAgentResult(value) {
+function renderAgentResultBody(value) {
   if (!value || typeof value !== 'object') return '工具返回为空。'
   if (value.enabled === false) return String(value.message ?? '该工具在设置中被关闭。')
   if (value.error) return `搜索未完成（${value.error}）：${value.message ?? ''}`
@@ -288,8 +292,17 @@ export function renderAgentResult(value) {
   lines.push('## 改进建议（按对我的项目的价值排序，具体可执行）')
   lines.push('每条先给结论再给依据（引用 full_name / issue 标题）；证据不足的地方明说，不要编造。')
   lines.push('')
-  lines.push('说明：本次调用 1-5 次搜索 + 前 2 个候选各 2 次材料请求（匿名限流 10 次/分钟，配置 token 后 30 次/分钟）；传 evidence: false 只要列表。')
+  lines.push('说明：搜索 1-5 次；配置 token 时默认附带前 2 个候选的材料（各 2 次请求），匿名（无 token）时默认只要列表，可用 evidence: true/false 显式覆盖。限流：匿名 10 次/分钟，token 30 次/分钟。')
   return lines.join('\n')
+}
+
+/**
+ * m09636: every tool output is fenced between heavy separator lines so the
+ * find-projects brief is visually distinct from the surrounding conversation.
+ */
+export function renderAgentResult(value) {
+  const body = renderAgentResultBody(value)
+  return `━━━━━━━━━━ 找项目 · find_similar_repos ━━━━━━━━━━\n${body}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`
 }
 
 /**
@@ -318,9 +331,9 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       'this tool for the current project — call it then, unless the turn is clearly unrelated. ' +
       'Pass precise terms in `keywords` when you know better search words than the project metadata suggests ' +
       '(a domain name, Chinese terms, a product name behind the feature). ' +
-      'Each call performs 1-5 GitHub search requests plus, by default, 2 material requests for each of the top 2 candidates ' +
-      '(anonymous rate limit 10/min; with a token 30/min) — avoid speculative repeated calls, and prefer ' +
-      '`evidence: false` when no GitHub token is configured. ' +
+      'Each call performs 1-5 GitHub search requests plus, when evidence is on, 2 material requests for each of the top 2 candidates ' +
+      '(anonymous rate limit 10/min; with a token 30/min) — avoid speculative repeated calls. ' +
+      'Evidence defaults on when a GitHub token is configured and off when anonymous; pass `evidence: true/false` to override. ' +
       'Returns up to 20 results (default 8) with stars, relevance, and repo URLs.',
     parameters: {
       path: {
@@ -338,7 +351,7 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       },
       evidence: {
         type: 'boolean',
-        description: 'Pull README + top issues for the leading candidates so you can compare them against the local project (default true). Set false for a plain list and to save 2 requests per candidate — recommended when no GitHub token is configured, since a full call otherwise uses 9 of the anonymous 10/min budget.',
+        description: 'Pull README + top issues for the leading candidates so you can compare them against the local project. Default: on when a GitHub token is configured, off when anonymous (a full evidence call uses 9 of the anonymous 10/min budget). Pass true/false to override.',
       },
     },
     output: {

@@ -25,13 +25,13 @@ export function buildAutoReminder(cwd) {
     '[dsh-find-projects] 自动找项目已开启。',
     '',
     `在回答本轮问题之前，先调用 find_similar_repos 工具，path 传当前项目目录：${cwd}`,
-    '（可选：keywords 传你认为更精准的检索词；evidence 默认 true，会附带候选的 README 摘要与高频 issue。）',
+    '（可选：keywords 传你认为更精准的检索词；evidence 在配置了 GitHub token 时默认开启、匿名时默认关闭，开启会附带候选的 README 摘要与高频 issue。）',
     '',
     '拿到结果后：',
     '- 本轮问题与「项目定位 / 功能 / 改进方向」相关 → 按工具输出末尾【请据此输出】的四节模板（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议）给出对比报告；',
     '- 本轮问题与该主题无关（例如只查一个语法、跑一条命令）→ 忽略这条提醒，不要调用工具，也不要向用户提这件事。',
     '',
-    '（首次调用约 9 次 GitHub 请求；同一目录 10 分钟内的重复调用走缓存，不再发请求。）',
+    '（配置 token 时首次调用约 9 次 GitHub 请求，匿名时默认只要列表约 5 次；同一目录 10 分钟内的重复调用走缓存，不再发请求。）',
   ].join('\n')
   return {
     role: 'user',

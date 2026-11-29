@@ -21,6 +21,8 @@ repositories on GitHub in one click.
 
 ### Quick start
 
+Or just tell DSH: *"install the dsh-find-project plugin from https://github.com/Fansal/dsh-find-project, then restart"* (experimental — fall back to the manual steps below if the model can't complete it).
+
 1. Register the plugin in your DSH profile's `package.json`
    (e.g. `C:\Users\<you>\.dsh\profiles\desktop\package.json`):
 
@@ -93,6 +95,14 @@ Config file: `~/.dsh/dsh-find.config.json` (edited from the settings page):
 
 ## 安装
 
+### 方式零：一句话安装（实验性）
+
+对 DSH 直接说：
+
+> 「帮我安装 dsh-find-project 插件，从 GitHub 仓库 https://github.com/Fansal/dsh-find-project 装，装完重启。」
+
+模型会去执行 `dsh plugin --profile <你的 profile> add https://github.com/Fansal/dsh-find-project`。安装话术未必一次成功（模型可能追问 profile 名，或先去插件市场里搜）——不行就退回下面的手动方式。
+
 ### 方式一：本地目录（开发/自用）
 
 把本仓库放到任意位置，然后在 DSH profile 的 `package.json`
@@ -147,7 +157,7 @@ robocopy "D:\path\to\dsh-find" ^
 - **相关度 0-100**：按当前评分权重归一化（调整权重后重新搜索即更新）。语言分按扩展名/依赖推断，短名（`js`）会自动映射成 GitHub 全名（`JavaScript`）。
 - **中文简介**：摘要由**会话当前使用的模型**自动生成中文简介（无需配置；会话模型不可用时自动回退为仓库原文摘要；点摘要行可展开查看英文原文）。
 - **搜索词怎么来**：先把项目意图（name / keywords / description / language / deps）分词成关键词——同一套分词器也用于打分，所以中文描述能参与匹配；关键词按来源加权（项目名 ×3 > keywords ×2 > 描述 ×1）取前 8 个。因为 GitHub 搜索是 AND 语义，一条 query 塞满关键词必然 0 命中，所以最多发 5 条精度递减的查询：① 项目名 + 4 个描述实词 → ② 仅项目名（工作马）→ ③ 关键词 3 个一组（`in:description,topics`，最多 2 组）→ ④ 前两个关键词的宽查询（去掉 `language:` 限定，接住写在别的语言里的同类）→ ⑤ 依赖共现（`in:readme`，超上限时先丢）。
-- **Agent 工具**：设置页「Agent 工具」开关（或输入框旁的「找项目」快捷开关）打开后，对话里的 agent 可以直接调用 `find_similar_repos` 工具——传 `{ path, keywords?, limit?, evidence? }` 为任意本地项目目录搜同类 GitHub 仓库。**输出不是单纯的列表，而是对比简报**：先给「本项目」画像（描述 / 关键词 / 主要依赖 / 仓库 / 实际识别目录），再列同类候选（星数 / 相关度 / 语言 / 更新 / topics / 链接），并为前 2 个候选各拉一段 README 摘要与高频 issue 作证据；末尾附固定四节模板，agent 据此输出中文报告——**功能差距 / 踩坑预警 / 架构借鉴 / 改进建议**（每条先结论后依据，证据不足要明说）。agent 自带的关键词会替换启发式提取（适合 agent 比插件更懂项目语境的场景）。每次调用最多发 5 次搜索 + 前 2 候选各 2 次材料请求 = 9 次，正好落在匿名 10 次/分钟以内（`evidence: false` 可再省掉材料请求、只要列表）；结果上限 20 条（默认 8）；开关默认关闭，打开即时生效、无需重启。**打开后每轮对话开始时会自动提醒 agent 调用一次**（关掉即刻停止），因此不必每次手动说「找同类项目」。
+- **Agent 工具**：设置页「Agent 工具」开关（或输入框旁的「找项目」快捷开关）打开后，对话里的 agent 可以直接调用 `find_similar_repos` 工具——传 `{ path, keywords?, limit?, evidence? }` 为任意本地项目目录搜同类 GitHub 仓库。**输出不是单纯的列表，而是对比简报**：先给「本项目」画像（描述 / 关键词 / 主要依赖 / 仓库 / 实际识别目录），再列同类候选（星数 / 相关度 / 语言 / 更新 / topics / 链接），并为前 2 个候选各拉一段 README 摘要与高频 issue 作证据；末尾附固定四节模板，agent 据此输出中文报告——**功能差距 / 踩坑预警 / 架构借鉴 / 改进建议**（每条先结论后依据，证据不足要明说）。agent 自带的关键词会替换启发式提取（适合 agent 比插件更懂项目语境的场景）。材料请求（evidence）在配置了 GitHub token 时默认开启（完整调用约 9 次 GitHub 请求），匿名（无 token）时默认只要列表（约 5 次），可用 `evidence: true/false` 显式覆盖；结果上限 20 条（默认 8）；开关默认关闭，打开即时生效、无需重启。**打开后每轮对话开始时会自动提醒 agent 调用一次**（关掉即刻停止），因此不必每次手动说「找同类项目」。
 
 ## 配置
 

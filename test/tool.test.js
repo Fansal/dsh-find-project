@@ -184,7 +184,9 @@ test('runAgentSearch drops the project itself from the candidates and the eviden
     ],
   })
   const fetched = []
-  const out = await runAgentSearch({ path: 'D:/p' }, {
+  // m09636: anonymous configs now default evidence OFF, so this remote-match
+  // test pins `evidence: true` explicitly.
+  const out = await runAgentSearch({ path: 'D:/p', evidence: true }, {
     config: { agentTool: { enabled: true } },
     analyze: selfAnalyze,
     fetchReadme: async (n) => { fetched.push(n); return '# r' },
@@ -195,6 +197,31 @@ test('runAgentSearch drops the project itself from the candidates and the eviden
   assert.deepEqual(out.evidence.map((e) => e.full_name), ['x/y'])
   assert.deepEqual(fetched, ['x/y'])
   assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
+})
+
+// ---- m09636: evidence defaults follow the token, not a hard-coded true ----
+
+test('evidence defaults on with a token and off without one', async () => {
+  const fetched = []
+  const collectors = {
+    fetchReadme: async (n) => { fetched.push(n); return '# r' },
+    fetchIssues: async () => [],
+  }
+  // anonymous: default OFF — the 10/min budget cannot afford 9 requests
+  const anon = await runAgentSearch({ path: 'D:/p' }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze, ...collectors })
+  assert.deepEqual(anon.evidence, [])
+  assert.deepEqual(fetched, [])
+  // with a token: default ON
+  const withToken = await runAgentSearch({ path: 'D:/p' }, { config: { agentTool: { enabled: true }, token: 'ghp_t' }, analyze: okAnalyze, ...collectors })
+  assert.equal(withToken.evidence.length, 1)
+  assert.deepEqual(fetched, ['x/y'])
+  fetched.length = 0
+  // explicit flags always win
+  const forced = await runAgentSearch({ path: 'D:/p', evidence: true }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze, ...collectors })
+  assert.equal(forced.evidence.length, 1)
+  assert.deepEqual(fetched, ['x/y'])
+  const suppressed = await runAgentSearch({ path: 'D:/p', evidence: false }, { config: { agentTool: { enabled: true }, token: 'ghp_t' }, analyze: okAnalyze, ...collectors })
+  assert.deepEqual(suppressed.evidence, [])
 })
 
 // ---- error mapping ----
@@ -236,6 +263,19 @@ test('renderAgentResult renders the disabled notice, errors, and the ranked list
   const empty = renderAgentResult({ enabled: true, project: { name: 'proj' }, querySource: 'heuristic', poolSize: 0, returned: 0, repos: [] })
   assert.match(empty, /没有找到结果/)
   assert.match(empty, /同义词/)
+})
+
+test('every tool output is fenced between separator lines (m09636)', () => {
+  const values = [
+    { enabled: false, message: '已关闭' },
+    { enabled: true, error: 'rate-limit', message: '限流' },
+    { enabled: true, project: { name: 'proj' }, querySource: 'heuristic', poolSize: 0, returned: 0, repos: [] },
+  ]
+  for (const value of values) {
+    const text = renderAgentResult(value)
+    assert.match(text, /^━+ 找项目 · find_similar_repos ━+/, JSON.stringify(value))
+    assert.match(text, /\n━+$/, JSON.stringify(value))
+  }
 })
 
 // ---- m07607: the render is a comparison brief, not a list ----
@@ -310,7 +350,9 @@ test('defineAgentTool builds the find_similar_repos definition via the injected 
   assert.deepEqual(exec.args, { path: 'P', keywords: 'k', limit: 3, evidence: false })
   const rendered = def.output.render({}, { enabled: false, message: 'm' })
   assert.equal(rendered[0].type, 'text')
-  assert.equal(rendered[0].text, 'm')
+  // m09636: every render is fenced between separator lines
+  assert.match(rendered[0].text, /^━+ 找项目 · find_similar_repos ━+/)
+  assert.match(rendered[0].text, /m\n━+$/)
 })
 
 test('defineAgentTool throws without defineTool', () => {

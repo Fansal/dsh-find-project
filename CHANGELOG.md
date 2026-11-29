@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fenced tool output** (m09636): every `find_similar_repos` render is now wrapped between
+  separator lines (`━━━━ 找项目 · find_similar_repos ━━━━`) so the search report stands apart
+  from the surrounding conversation.
+- **Evidence follows the token** (m09636): README/issue evidence for the top 2 candidates now
+  defaults **on when a GitHub token is configured and off when anonymous** (a full evidence
+  call costs ~9 of the anonymous 10/min budget). An explicit `evidence: true/false` always
+  wins; the tool description and auto-trigger reminder were updated accordingly.
+- **One-sentence install** (m09636): the README now leads with an experimental "just ask DSH"
+  install line in addition to the manual profile steps.
+
 ### Removed
 
 - **对比咨询 (Compare advice)** — dropped before it ever shipped a release. The panel entry
