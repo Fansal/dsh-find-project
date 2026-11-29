@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Settings section renamed to `dsh-find-projects`** (m07493): the settings page entry and the
+  in-app hints that point at it now use this name; the composer keeps a single toggle labelled
+  「找项目」/「Find projects」 (the old 🔍 panel button was removed, m07454) which mirrors the
+  neighbouring native composer button's computed style.
 - **Renamed the package to `dsh-find-project`** (m06953): npm/bundle name, cordis patch id,
   client loader id, and host service name all move together; profile `dependencies` key and
   `dsh.profile.bundles` entry must be updated to `"dsh-find-project"`. Internal identities

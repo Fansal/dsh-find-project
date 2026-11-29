@@ -2,8 +2,9 @@
 
 DSH 插件：一键识别当前会话的项目，自动在 GitHub 上找同类开源项目。
 
-在会话输入框（composer dock）右侧会出现「🔍 找同类」按钮——点击后插件读取当前项目的
-package.json / README / git remote 提炼意图，搜索 GitHub 并按相关度排序，结果面板里点开即达。
+在会话输入框（composer dock）右侧会出现「找项目」开关——它是 agent 工具的开关（默认关闭）：
+开启后对话里的 agent 可直接调用 `find_similar_repos`，为任意项目目录搜索 GitHub 同类仓库，
+结果直接展示在对话中。设置页里另有完整的配置与手动搜索面板能力。
 
 面板支持**排序切换**（相关度 / 星数 / 最近更新）与**加载更多**（底部按钮，每轮追加 5 条，最多 50 条；同类项目就这么多时，会显示「已加载全部 N 条」）；
 设置里可开启**对比咨询**——让会话模型读同类仓库的 README 与高频 issue，为你的项目生成
@@ -35,8 +36,9 @@ repositories on GitHub in one click.
    ```
 
 2. Run `npm install` in the profile directory, then restart DSH.
-3. Open a session inside a project; click **🔍 Find similar** next to the composer.
-4. Configure under **DSH Settings → dsh-find** (GitHub token, proxy, LLM enhancement,
+3. Open a session inside a project; flip the **「找项目」/ "Find projects"** toggle next to the
+   composer to enable the agent tool (off by default).
+4. Configure under **DSH Settings → dsh-find-projects** (GitHub token, proxy, LLM enhancement,
    result count/order, scoring weights, filters).
 
 ### Highlights
@@ -131,9 +133,9 @@ robocopy "D:\path\to\dsh-find" ^
 ## 使用
 
 1. 打开一个项目里的会话（cwd 即项目根更准）。
-2. 点输入框旁「🔍 找同类」。
-3. 面板列出相似仓库：全名 / ⭐ stars / 相关度 / 语言 / 描述，点击新标签打开；顶部可切换排序（相关度 / 星数 / 最近更新），结果列表底部「加载更多」按 5 条递增（上限 50；池子见底时改显「已加载全部 N 条」）。
-4. 配置在 **DSH 设置 → dsh-find 找同类** 页面填写（token / 代理 / LLM / 结果数量与排序 / 评分权重 / 结果过滤，分组展示，带当前值回显）。
+2. 把输入框旁的「找项目」开关打开（默认关闭）——之后在对话里让 agent「找同类项目」即可，它会调用 `find_similar_repos` 并把排序结果直接展示在对话中（也可显式指定目录）。
+3. 手动面板：插件同时提供面板 UI（结果列表 / 排序切换 / 加载更多 / 对比咨询），当前版本面板入口已从输入框移除，如需要可从设置页恢复入口或直接让 agent 调用工具。
+4. 配置在 **DSH 设置 → dsh-find-projects** 页面填写（token / 代理 / LLM / 结果数量与排序 / 评分权重 / 结果过滤，分组展示，带当前值回显）。
 
 结果卡片说明：
 
@@ -145,7 +147,7 @@ robocopy "D:\path\to\dsh-find" ^
 
 ## 配置
 
-配置文件：`~/.dsh/dsh-find.config.json`。在 **DSH 设置 → dsh-find 找同类** 页面填写（带当前值回显）：
+配置文件：`~/.dsh/dsh-find.config.json`。在 **DSH 设置 → dsh-find-projects** 页面填写（带当前值回显）：
 
 | 字段 | 说明 |
 | --- | --- |
