@@ -241,6 +241,12 @@ export async function analyzeProject(path, opts = {}) {
     // renders "与 <name> (language) 同类" without a second readProjectIntent).
     projectName: intent.name ?? null,
     projectLanguage: intent.language ?? null,
+    // m07607: the agent tool compares the candidates against THIS project, so
+    // hand it the project's own profile instead of making it re-read the disk.
+    projectDescription: intent.description ?? null,
+    projectKeywords: Array.isArray(intent.keywords) ? intent.keywords.slice(0, 12) : [],
+    projectDeps: Array.isArray(intent.deps) ? intent.deps.slice(0, 8) : [],
+    projectRemote: intent.remote ?? null,
     // m05495: which repos qualify for compare advice (empty when disabled)
     compareCandidates,
   }

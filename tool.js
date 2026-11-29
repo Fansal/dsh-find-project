@@ -13,7 +13,7 @@
 
 import { loadConfig } from './config.js'
 import { analyzeProject, ProjectError } from './analyze.js'
-import { GithubError } from './github.js'
+import { GithubError, fetchRepoIssues, fetchRepoReadme } from './github.js'
 import { sanitizeText } from './query.js'
 
 export const AGENT_TOOL_NAME = 'find_similar_repos'
@@ -21,6 +21,10 @@ export const AGENT_TOOL_NAME = 'find_similar_repos'
 // (limit 10-50 + load-more) remains the place for deep dives.
 export const AGENT_TOOL_DEFAULT_LIMIT = 8
 export const AGENT_TOOL_MAX_LIMIT = 20
+// m07607: how many candidates get README/issue evidence pulled for the
+// side-by-side comparison. Each one costs 2 extra GitHub requests.
+export const COMPARE_EVIDENCE_COUNT = 3
+const README_EXCERPT_CHARS = 1200
 
 /** A non-positive/absent limit falls back to the default, never to zero rows. */
 export function normalizeAgentLimit(v) {
@@ -37,6 +41,68 @@ export function parseAgentKeywords(raw) {
       .map((w) => sanitizeText(w))
       .filter(Boolean),
   )].slice(0, 8)
+}
+
+/**
+ * m07607: pull README + top issues for the leading candidates so the agent can
+ * compare them against the project instead of just listing them. Every item is
+ * best-effort: a failed fetch degrades to null/[] and the comparison still runs
+ * on metadata alone.
+ */
+async function collectEvidence(repos, config, opts) {
+  const top = repos.slice(0, COMPARE_EVIDENCE_COUNT).filter((r) => r.full_name)
+  if (!top.length) return []
+  const fetchReadme = opts.fetchReadme ?? fetchRepoReadme
+  const fetchIssues = opts.fetchIssues ?? fetchRepoIssues
+  const fetchOpts = {
+    token: config.token,
+    proxy: config.proxy,
+    tlsAllowUnauthorized: config.tlsAllowUnauthorized === true,
+  }
+  return await Promise.all(
+    top.map(async (r) => {
+      const [readme, issues] = await Promise.all([
+        Promise.resolve()
+          .then(() => fetchReadme(r.full_name, fetchOpts))
+          .catch(() => null),
+        Promise.resolve()
+          .then(() => fetchIssues(r.full_name, fetchOpts))
+          .catch(() => null),
+      ])
+      const text = typeof readme === 'string' ? readme.trim() : ''
+      return {
+        full_name: r.full_name,
+        readme_excerpt: text ? text.slice(0, README_EXCERPT_CHARS) : null,
+        top_issues: Array.isArray(issues)
+          ? issues.slice(0, 8).map((i) => ({
+              title: typeof i?.title === 'string' ? i.title : null,
+              comments: i?.comments ?? 0,
+            }))
+          : [],
+      }
+    }),
+  )
+}
+
+/**
+ * m07607: the project's own GitHub repo is a useless comparison partner (it is
+ * always the top hit for its own name), so it is dropped before ranking output
+ * and before evidence collection. Derived from the git remote only — a name
+ * match alone is too fuzzy to exclude on.
+ */
+export function selfFullName(remote) {
+  const m = /github\.com[/:]([^/]+)\/([^/#?]+)/i.exec(String(remote ?? ''))
+  if (!m) return null
+  const repo = m[2].replace(/\.git$/i, '')
+  if (!m[1] || !repo) return null
+  return `${m[1]}/${repo}`.toLowerCase()
+}
+
+/** Drop the caller's own repository from the candidate list (case-insensitive). */
+export function dropSelfRepos(repos, remote) {
+  const self = selfFullName(remote)
+  if (!self || !Array.isArray(repos)) return repos
+  return repos.filter((r) => String(r?.full_name ?? '').toLowerCase() !== self)
 }
 
 /**
@@ -61,13 +127,20 @@ export async function runAgentSearch(args, opts = {}) {
   }
   const keywords = parseAgentKeywords(args?.keywords)
   const analyze = opts.analyze ?? analyzeProject
+  // m07607: the comparison is the point of the tool now, so evidence is
+  // collected by default; `evidence: false` still gives the plain list and
+  // saves the extra 2 requests per candidate.
+  const wantEvidence = args?.evidence !== false
   try {
     const out = await analyze(path, {
       config: { ...config, limit: normalizeAgentLimit(args?.limit) },
       keywordOverride: keywords.length ? keywords : undefined,
       deps: opts.deps,
     })
-    const repos = (Array.isArray(out.repos) ? out.repos : []).map((r) => ({
+    // m07607: the caller's own repo is always its own best match — drop it so
+    // every row in the brief is a genuine comparison partner.
+    const ownRemote = out.projectRemote ?? null
+    const repos = dropSelfRepos((Array.isArray(out.repos) ? out.repos : []).map((r) => ({
       full_name: r.full_name ?? null,
       html_url: r.html_url ?? null,
       description: typeof r.description === 'string' ? r.description : null,
@@ -76,7 +149,8 @@ export async function runAgentSearch(args, opts = {}) {
       relevance: r.relevance ?? 0,
       updated_at: typeof r.updated_at === 'string' ? r.updated_at.slice(0, 10) : null,
       topics: Array.isArray(r.topics) ? r.topics.slice(0, 5) : [],
-    }))
+    })), ownRemote)
+    const evidence = wantEvidence ? await collectEvidence(repos, config, opts) : []
     return {
       enabled: true,
       project: {
@@ -84,11 +158,16 @@ export async function runAgentSearch(args, opts = {}) {
         language: out.projectLanguage ?? null,
         path,
         detectedPath: out.detectedPath ?? null,
+        description: out.projectDescription ?? null,
+        keywords: Array.isArray(out.projectKeywords) ? out.projectKeywords : [],
+        deps: Array.isArray(out.projectDeps) ? out.projectDeps : [],
+        remote: out.projectRemote ?? null,
       },
       querySource: keywords.length ? 'agent-keywords' : 'heuristic',
       poolSize: out.totalPool ?? 0,
       returned: repos.length,
       repos,
+      evidence,
     }
   } catch (e) {
     if (e && typeof e.code === 'string') {
@@ -116,13 +195,18 @@ export async function runAgentSearch(args, opts = {}) {
   }
 }
 
-/** Render one result object into text the agent can quote straight back. */
+/**
+ * m07607: the output is a comparison brief, not a bare list. It carries the
+ * current project's profile, the ranked candidates, and README/issue evidence
+ * for the leaders, then tells the agent exactly which four sections to write.
+ */
 export function renderAgentResult(value) {
   if (!value || typeof value !== 'object') return '工具返回为空。'
   if (value.enabled === false) return String(value.message ?? '该工具在设置中被关闭。')
   if (value.error) return `搜索未完成（${value.error}）：${value.message ?? ''}`
   const repos = Array.isArray(value.repos) ? value.repos : []
   const project = value.project ?? {}
+  const evidence = Array.isArray(value.evidence) ? value.evidence : []
   const header = `与「${project.name ?? project.path ?? '当前项目'}」${project.language ? `（${project.language}）` : ''}同类的 GitHub 项目`
   if (repos.length === 0) {
     return [
@@ -134,17 +218,59 @@ export function renderAgentResult(value) {
       '- 用更上位的词（如 "terminal emulator" 而不是一长串限定词）',
     ].join('\n')
   }
+
+  const profile = []
+  if (project.description) profile.push(`- 描述：${project.description}`)
+  if (Array.isArray(project.keywords) && project.keywords.length) {
+    profile.push(`- 关键词：${project.keywords.join(' / ')}`)
+  }
+  if (Array.isArray(project.deps) && project.deps.length) {
+    profile.push(`- 主要依赖：${project.deps.join(' / ')}`)
+  }
+  if (project.remote) profile.push(`- 仓库：${project.remote}`)
+  if (project.detectedPath) profile.push(`- 实际识别的项目目录：${project.detectedPath}`)
+
   const lines = [
-    `${header}（候选池 ${value.poolSize ?? 0} 条，返回 ${repos.length} 条；搜索词来源：${value.querySource === 'agent-keywords' ? 'agent 提供的关键词' : '启发式提取'}）：`,
+    `${header}（候选池 ${value.poolSize ?? 0} 条，返回 ${repos.length} 条；搜索词来源：${value.querySource === 'agent-keywords' ? 'agent 提供的关键词' : '启发式提取'}）`,
+    '',
+    '【本项目】',
+    ...(profile.length ? profile : ['- （元数据有限：只有目录与语言，结论请以代码为准）']),
+    '',
+    '【同类候选】',
   ]
   repos.forEach((r, i) => {
-    lines.push('')
     lines.push(`${i + 1}. ${r.full_name}  ★${r.stargazers_count} · 相关度 ${r.relevance}${r.language ? ` · ${r.language}` : ''}${r.updated_at ? ` · 更新 ${r.updated_at}` : ''}`)
     if (r.description) lines.push(`   ${r.description}`)
+    if (Array.isArray(r.topics) && r.topics.length) lines.push(`   topics：${r.topics.join(' / ')}`)
     if (r.html_url) lines.push(`   ${r.html_url}`)
   })
+
+  if (evidence.length) {
+    lines.push('')
+    lines.push('【候选的 README 摘要与高频 issue】（对比与踩坑预警的主要依据）')
+    evidence.forEach((e, i) => {
+      lines.push(`${i + 1}. ${e.full_name}`)
+      if (e.readme_excerpt) {
+        const flat = String(e.readme_excerpt).replace(/\s+/g, ' ').trim()
+        lines.push(`   README：${flat.length > 700 ? `${flat.slice(0, 700)}…` : flat}`)
+      } else {
+        lines.push('   README：（取不到，只有元数据）')
+      }
+      if (Array.isArray(e.top_issues) && e.top_issues.length) {
+        lines.push(`   高频 issue：${e.top_issues.map((x) => `${x.title}（${x.comments} 评论）`).join('；')}`)
+      }
+    })
+  }
+
   lines.push('')
-  lines.push('说明：每次调用发起 1-5 次 GitHub 搜索（匿名限流 10 次/分钟，配置 token 后 30 次/分钟）。需要完整列表或对比报告时，可在面板端 dsh-find-project 打开。')
+  lines.push('【请据此输出】把候选与本项目逐条对比，用中文固定四节：')
+  lines.push('## 功能差距（它们有而我缺的）')
+  lines.push('## 踩坑预警（它们的高频 issue 反映的常见问题）')
+  lines.push('## 架构借鉴（值得参考的设计与实现）')
+  lines.push('## 改进建议（按对我的项目的价值排序，具体可执行）')
+  lines.push('每条先给结论再给依据（引用 full_name / issue 标题）；证据不足的地方明说，不要编造。')
+  lines.push('')
+  lines.push('说明：本次调用 1-5 次搜索 + 前 3 个候选各 2 次材料请求（匿名限流 10 次/分钟，配置 token 后 30 次/分钟）；传 evidence: false 只要列表。')
   return lines.join('\n')
 }
 
@@ -164,12 +290,16 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       'Searches GitHub with heuristic query terms extracted from the project metadata (package.json / git remote / README), ' +
       'filters keyword-stuffed spam repos, and ranks by relevance (language match + keyword hits + freshness + stars). ' +
       'Use it when the user asks for similar, alternative, or competing open-source projects, references, or prior art ' +
-      'for the project in the current working directory. ' +
+      'for the project in the current working directory, or asks how their project compares to others and what to improve. ' +
+      'The output is a comparison brief: it carries the local project profile, the ranked candidates, and README + top-issue ' +
+      'evidence for the leading candidates, plus an explicit four-section report template ' +
+      '(功能差距 / 踩坑预警 / 架构借鉴 / 改进建议) that you should fill in for the user in Chinese. ' +
       'The tool is gated by a setting and OFF by default: when disabled it returns a short notice asking the user to ' +
       'enable it in Settings → dsh-find-project → Agent tool. ' +
       'Pass precise terms in `keywords` when you know better search words than the project metadata suggests ' +
       '(a domain name, Chinese terms, a product name behind the feature). ' +
-      'Each call performs 1-5 GitHub search requests (anonymous rate limit 10/min; with a token 30/min) — avoid speculative repeated calls. ' +
+      'Each call performs 1-5 GitHub search requests plus, by default, 2 material requests for each of the top 3 candidates ' +
+      '(anonymous rate limit 10/min; with a token 30/min) — avoid speculative repeated calls. ' +
       'Returns up to 20 results (default 8) with stars, relevance, and repo URLs.',
     parameters: {
       path: {
@@ -185,12 +315,16 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
         type: 'number',
         description: `Max results to return (default ${AGENT_TOOL_DEFAULT_LIMIT}, max ${AGENT_TOOL_MAX_LIMIT}).`,
       },
+      evidence: {
+        type: 'boolean',
+        description: 'Pull README + top issues for the leading candidates so you can compare them against the local project (default true). Set false for a plain list and to save 2 requests per candidate.',
+      },
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: render(value) }],
     },
-    execute: async (args) => runSearch({ path: args?.path, keywords: args?.keywords, limit: args?.limit }),
+    execute: async (args) => runSearch({ path: args?.path, keywords: args?.keywords, limit: args?.limit, evidence: args?.evidence }),
     // Declarative only (the harness does not enforce it without a timeout
     // policy): sits above the real budget — a full 5-query search over the
     // public API settles well inside 30s on a working network.

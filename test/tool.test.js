@@ -9,6 +9,8 @@ import {
   parseAgentKeywords,
   renderAgentResult,
   runAgentSearch,
+  selfFullName,
+  dropSelfRepos,
 } from '../tool.js'
 import { ProjectError } from '../analyze.js'
 import { GithubError } from '../github.js'
@@ -65,13 +67,17 @@ const okAnalyze = async (path, opts) => {
     }],
     source: 'heuristic', nameSource: 'pkg', limit: 8, totalPool: 9,
     detectedPath: null, compareCandidates: [], projectName: 'proj', projectLanguage: 'JavaScript',
+    projectDescription: 'a proj', projectKeywords: ['proj'], projectDeps: ['undici'], projectRemote: 'https://github.com/a/proj.git',
   }
 }
 
 test('runAgentSearch maps repos into a lossless-JSON result and clamps the limit', async () => {
-  const out = await runAgentSearch({ path: 'D:/p', keywords: 'a, b c', limit: 99 }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze })
+  const out = await runAgentSearch({ path: 'D:/p', keywords: 'a, b c', limit: 99, evidence: false }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze })
   assert.equal(out.enabled, true)
-  assert.deepEqual(out.project, { name: 'proj', language: 'JavaScript', path: 'D:/p', detectedPath: null })
+  assert.deepEqual(out.project, {
+    name: 'proj', language: 'JavaScript', path: 'D:/p', detectedPath: null,
+    description: 'a proj', keywords: ['proj'], deps: ['undici'], remote: 'https://github.com/a/proj.git',
+  })
   assert.equal(out.querySource, 'agent-keywords')
   assert.equal(out.poolSize, 9)
   assert.equal(out.returned, 1)
@@ -83,12 +89,98 @@ test('runAgentSearch maps repos into a lossless-JSON result and clamps the limit
   assert.equal(okAnalyze.seen.config.limit, AGENT_TOOL_MAX_LIMIT)
   // keywords parsed and forwarded as the override
   assert.deepEqual(okAnalyze.seen.keywordOverride, ['a', 'b', 'c'])
+  // evidence:false keeps the plain list and skips the extra requests
+  assert.deepEqual(out.evidence, [])
+})
+
+// ---- m07607: comparison evidence ----
+
+test('runAgentSearch collects README and issue evidence for the leading candidates', async () => {
+  const many = async (path, opts) => {
+    const base = await okAnalyze(path, opts)
+    return {
+      ...base,
+      repos: ['a/one', 'b/two', 'c/three', 'd/four'].map((n) => ({
+        full_name: n, html_url: `https://github.com/${n}`, description: 'd',
+        stargazers_count: 1, language: 'JavaScript', relevance: 50,
+        updated_at: '2026-11-01T00:00:00Z', topics: [],
+      })),
+    }
+  }
+  const seen = []
+  const out = await runAgentSearch({ path: 'D:/p' }, {
+    config: { agentTool: { enabled: true }, token: 'ghp_t', proxy: 'http://p:1', tlsAllowUnauthorized: true },
+    analyze: many,
+    fetchReadme: async (fullName) => {
+      seen.push(`readme:${fullName}`)
+      if (fullName === 'b/two') throw new Error('boom')
+      return `# ${fullName}\n\nREADME body`
+    },
+    fetchIssues: async (fullName) => {
+      seen.push(`issues:${fullName}`)
+      return [{ title: `${fullName} bug`, comments: 3 }, { title: 'other', comments: 1 }]
+    },
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
+  // only the top 3 candidates get evidence
+  assert.equal(out.evidence.length, 3)
+  assert.deepEqual(out.evidence.map((e) => e.full_name), ['a/one', 'b/two', 'c/three'])
+  assert.match(out.evidence[0].readme_excerpt, /README body/)
+  assert.equal(out.evidence[1].readme_excerpt, null) // fetch failure degrades
+  assert.deepEqual(out.evidence[0].top_issues, [
+    { title: 'a/one bug', comments: 3 },
+    { title: 'other', comments: 1 },
+  ])
+  assert.equal(seen.length, 6)
+  assert.deepEqual(seen.filter((s) => s.startsWith('readme:')), ['readme:a/one', 'readme:b/two', 'readme:c/three'])
 })
 
 test('runAgentSearch heuristic mode passes no keywordOverride', async () => {
-  const out = await runAgentSearch({ path: 'D:/p' }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze })
+  const out = await runAgentSearch({ path: 'D:/p', evidence: false }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze })
   assert.equal(out.querySource, 'heuristic')
   assert.equal(okAnalyze.seen.keywordOverride, undefined)
+})
+
+// ---- m07607: the caller's own repo is not a comparison partner ----
+
+test('selfFullName reads owner/repo out of the common remote shapes', () => {
+  assert.equal(selfFullName('https://github.com/Fansal/dsh-find-project.git'), 'fansal/dsh-find-project')
+  assert.equal(selfFullName('https://github.com/Fansal/dsh-find-project'), 'fansal/dsh-find-project')
+  assert.equal(selfFullName('git@github.com:Fansal/dsh-find-project.git'), 'fansal/dsh-find-project')
+  assert.equal(selfFullName('git@github.com:Fansal/dsh-find-project'), 'fansal/dsh-find-project')
+  assert.equal(selfFullName(null), null)
+  assert.equal(selfFullName('https://gitlab.com/a/b.git'), null)
+  assert.equal(selfFullName(''), null)
+})
+
+test('dropSelfRepos removes only the caller repository, case-insensitively', () => {
+  const repos = [{ full_name: 'Fansal/dsh-find-project' }, { full_name: 'x/y' }]
+  assert.deepEqual(dropSelfRepos(repos, 'https://github.com/fansal/dsh-find-project.git').map((r) => r.full_name), ['x/y'])
+  // no remote -> nothing is dropped
+  assert.equal(dropSelfRepos(repos, null).length, 2)
+  assert.deepEqual(dropSelfRepos(repos, 'https://gitlab.com/a/b').map((r) => r.full_name), ['Fansal/dsh-find-project', 'x/y'])
+})
+
+test('runAgentSearch drops the project itself from the candidates and the evidence', async () => {
+  const selfAnalyze = async (path, opts) => ({
+    ...(await okAnalyze(path, opts)),
+    repos: [
+      { full_name: 'a/proj', html_url: 'https://github.com/a/proj', description: 'me', stargazers_count: 1, language: 'JavaScript', relevance: 90, updated_at: '2026-11-01T00:00:00Z', topics: [] },
+      { full_name: 'x/y', html_url: 'https://github.com/x/y', description: 'them', stargazers_count: 9, language: 'JavaScript', relevance: 60, updated_at: '2026-11-01T00:00:00Z', topics: [] },
+    ],
+  })
+  const fetched = []
+  const out = await runAgentSearch({ path: 'D:/p' }, {
+    config: { agentTool: { enabled: true } },
+    analyze: selfAnalyze,
+    fetchReadme: async (n) => { fetched.push(n); return '# r' },
+    fetchIssues: async () => [],
+  })
+  assert.deepEqual(out.repos.map((r) => r.full_name), ['x/y'])
+  assert.equal(out.returned, 1)
+  assert.deepEqual(out.evidence.map((e) => e.full_name), ['x/y'])
+  assert.deepEqual(fetched, ['x/y'])
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
 })
 
 // ---- error mapping ----
@@ -132,15 +224,76 @@ test('renderAgentResult renders the disabled notice, errors, and the ranked list
   assert.match(empty, /同义词/)
 })
 
+// ---- m07607: the render is a comparison brief, not a list ----
+
+test('renderAgentResult renders the project profile, evidence, and the four-section template', () => {
+  const text = renderAgentResult({
+    enabled: true,
+    project: {
+      name: 'proj', language: 'JavaScript', path: 'D:/p', detectedPath: 'D:/p/sub',
+      description: 'a project', keywords: ['alpha', 'beta'], deps: ['undici'], remote: 'https://github.com/a/proj.git',
+    },
+    querySource: 'agent-keywords', poolSize: 12, returned: 1,
+    repos: [{
+      full_name: 'x/y', html_url: 'https://github.com/x/y', description: 'a helper',
+      stargazers_count: 5, language: 'JavaScript', relevance: 70, updated_at: '2026-11-01', topics: ['t1'],
+    }],
+    evidence: [{
+      full_name: 'x/y',
+      readme_excerpt: `# x/y\n\n${'body '.repeat(200)}`,
+      top_issues: [{ title: 'crash on start', comments: 7 }],
+    }],
+  })
+  assert.match(text, /【本项目】/)
+  assert.match(text, /- 描述：a project/)
+  assert.match(text, /- 关键词：alpha \/ beta/)
+  assert.match(text, /- 主要依赖：undici/)
+  assert.match(text, /- 实际识别的项目目录：D:\/p\/sub/)
+  assert.match(text, /【同类候选】/)
+  assert.match(text, /topics：t1/)
+  assert.match(text, /agent 提供的关键词/)
+  assert.match(text, /【候选的 README 摘要与高频 issue】/)
+  assert.match(text, /crash on start（7 评论）/)
+  // README is flattened and truncated at 700 chars with an ellipsis
+  assert.match(text, /README：# x\/y body/)
+  assert.match(text, /…/)
+  // the four mandated sections
+  assert.match(text, /## 功能差距/)
+  assert.match(text, /## 踩坑预警/)
+  assert.match(text, /## 架构借鉴/)
+  assert.match(text, /## 改进建议/)
+  assert.match(text, /不要编造/)
+})
+
+test('renderAgentResult degrades gracefully without evidence or project metadata', () => {
+  const text = renderAgentResult({
+    enabled: true,
+    project: { name: 'proj', language: null, path: 'D:/p', detectedPath: null, description: null, keywords: [], deps: [], remote: null },
+    querySource: 'heuristic', poolSize: 3, returned: 1,
+    repos: [{ full_name: 'x/y', html_url: null, description: null, stargazers_count: 0, language: null, relevance: 10, updated_at: null, topics: [] }],
+    evidence: [{ full_name: 'x/y', readme_excerpt: null, top_issues: [] }],
+  })
+  assert.match(text, /元数据有限/)
+  assert.match(text, /（取不到，只有元数据）/)
+  assert.match(text, /启发式提取/)
+  // no evidence section at all when the array is empty
+  const bare = renderAgentResult({
+    enabled: true, project: { name: 'p' }, querySource: 'heuristic', poolSize: 1, returned: 1,
+    repos: [{ full_name: 'x/y', stargazers_count: 1, relevance: 10, topics: [] }], evidence: [],
+  })
+  assert.doesNotMatch(bare, /README 摘要/)
+})
+
 // ---- tool definition ----
 
 test('defineAgentTool builds the find_similar_repos definition via the injected defineTool', async () => {
   const def = defineAgentTool({ defineTool: (d) => d, runSearch: async (args) => ({ args }) })
   assert.equal(def.name, AGENT_TOOL_NAME)
   assert.equal(def.parameters.path.required, true)
+  assert.equal(def.parameters.evidence.type, 'boolean')
   assert.deepEqual(def.output.schema, { type: 'object', additionalProperties: true })
-  const exec = await def.execute({ path: 'P', keywords: 'k', limit: 3 })
-  assert.deepEqual(exec.args, { path: 'P', keywords: 'k', limit: 3 })
+  const exec = await def.execute({ path: 'P', keywords: 'k', limit: 3, evidence: false })
+  assert.deepEqual(exec.args, { path: 'P', keywords: 'k', limit: 3, evidence: false })
   const rendered = def.output.render({}, { enabled: false, message: 'm' })
   assert.equal(rendered[0].type, 'text')
   assert.equal(rendered[0].text, 'm')

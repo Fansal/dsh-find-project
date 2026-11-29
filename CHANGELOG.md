@@ -27,11 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Agent tool `find_similar_repos`** (m07114) — opt-in via the new "Agent 工具" settings
   card (`agentTool.enabled`, default off, takes effect immediately without a restart).
-  When enabled, the conversation agent can call the tool with `{ path, keywords?, limit? }`
-  to find GitHub repos similar to a local project; the result (ranked list with stars /
-  relevance / description / link) renders directly in the conversation. Agent-provided
-  keywords replace the heuristic keyword extraction for that call; the tool clamps the
+  When enabled, the conversation agent can call the tool with `{ path, keywords?, limit?, evidence? }`
+  to find GitHub repos similar to a local project; the result renders directly in the conversation.
+  Agent-provided keywords replace the heuristic keyword extraction for that call; the tool clamps the
   result limit to [1, 20] (default 8) and issues at most 5 GitHub searches per call.
+- **The tool output is a comparison brief, not a bare list** (m07607): it now carries the local
+  project profile (description / keywords / deps / git remote / resolved directory), the ranked
+  candidates with topics, and — for the top 3 candidates — a README excerpt plus the highest-comment
+  issues (`evidence: false` opts out and saves the extra 2 requests per candidate). The rendered text
+  ends with an explicit four-section template the agent fills in for the user:
+  `## 功能差距` / `## 踩坑预警` / `## 架构借鉴` / `## 改进建议`, each item conclusion-first with its
+  evidence cited. The analyze response now also echoes `projectDescription` / `projectKeywords` /
+  `projectDeps` / `projectRemote` so the tool can build that profile without re-reading the disk.
 - **Panel sort switcher** — re-order results by relevance / stars / recently updated
   (per-call; the server re-sorts the ranked pool and the cache keys per sort).
 - **Result count setting** (`limit`, default 10 / max 50) plus a panel **"Load more"** button
