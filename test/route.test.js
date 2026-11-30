@@ -456,3 +456,90 @@ test('config POST shallow-merges agentTool and persists it', async () => {
   assert.equal(res.statusCode, 200)
   assert.deepEqual(saved.agentTool, { enabled: true })
 })
+
+// ---- m10615: host admission fence (connection.requestRejection) ----
+
+const gatedRes = () => ({ setHeader() {}, writeHead(code) { this.status = code }, statusCode: 0, end(body) { this.body = body } })
+
+test('admission rejection 403 short-circuits the handler', async () => {
+  const handlers = {}
+  const webServer = { register: (r) => { handlers[r.path] = r.handler } }
+  let analyzed = 0
+  await registerAnalyzeRoute({
+    webServer,
+    loadConfig: async () => ({}),
+    analyzeProject: async () => { analyzed += 1; return { repos: [], source: 'heuristic' } },
+    guards: { readBody: async () => JSON.stringify({ path: 'C:/x' }) },
+    admission: { requestRejection: () => 403 },
+  })
+  const res = gatedRes()
+  await handlers['/api/dsh-find/analyze']({ method: 'POST' }, res)
+  assert.equal(analyzed, 0)
+  assert.equal(res.status, 403)
+  assert.equal(res.body, 'forbidden')
+})
+
+test('admission rejection 401 answers unauthorized', async () => {
+  const handlers = {}
+  const webServer = { register: (r) => { handlers[r.path] = r.handler } }
+  await registerAnalyzeRoute({
+    webServer,
+    loadConfig: async () => ({}),
+    analyzeProject: async () => ({ repos: [], source: 'heuristic' }),
+    guards: { readBody: async () => JSON.stringify({ path: 'C:/x' }) },
+    admission: { requestRejection: () => 401 },
+  })
+  const res = gatedRes()
+  await handlers['/api/dsh-find/analyze']({ method: 'POST' }, res)
+  assert.equal(res.status, 401)
+  assert.equal(res.body, 'unauthorized')
+})
+
+test('admission pass-through lets the handler run', async () => {
+  const handlers = {}
+  const webServer = { register: (r) => { handlers[r.path] = r.handler } }
+  await registerAnalyzeRoute({
+    webServer,
+    loadConfig: async () => ({}),
+    analyzeProject: async () => ({ repos: [{ full_name: 'a/b' }], source: 'heuristic' }),
+    guards: { readBody: async () => JSON.stringify({ path: 'C:/x' }) },
+    admission: { requestRejection: () => undefined },
+  })
+  const res = gatedRes()
+  await handlers['/api/dsh-find/analyze']({ method: 'POST' }, res)
+  const parsed = JSON.parse(res.body)
+  assert.equal(parsed.repos.length, 1)
+})
+
+test('without admission the foreign-Origin guard still applies', async () => {
+  const handlers = {}
+  const webServer = { register: (r) => { handlers[r.path] = r.handler } }
+  await registerAnalyzeRoute({
+    webServer,
+    loadConfig: async () => ({}),
+    analyzeProject: async () => ({ repos: [], source: 'heuristic' }),
+    guards: { readBody: async () => JSON.stringify({ path: 'C:/x' }) },
+  })
+  const res = gatedRes()
+  await handlers['/api/dsh-find/analyze']({ method: 'POST', headers: { origin: 'https://evil.example' } }, res)
+  const parsed = JSON.parse(res.body)
+  assert.equal(parsed.error, 'Cross-origin request rejected')
+  assert.equal(res.statusCode, 403)
+})
+
+test('admission without requestRejection falls back to the built-in guard', async () => {
+  const handlers = {}
+  const webServer = { register: (r) => { handlers[r.path] = r.handler } }
+  await registerAnalyzeRoute({
+    webServer,
+    loadConfig: async () => ({}),
+    analyzeProject: async () => ({ repos: [], source: 'heuristic' }),
+    guards: { readBody: async () => JSON.stringify({ path: 'C:/x' }) },
+    admission: { fetch: {} },
+  })
+  const res = gatedRes()
+  await handlers['/api/dsh-find/analyze']({ method: 'POST', headers: { origin: 'https://evil.example' } }, res)
+  const parsed = JSON.parse(res.body)
+  assert.equal(parsed.error, 'Cross-origin request rejected')
+  assert.equal(res.statusCode, 403)
+})

@@ -89,15 +89,33 @@ function sendRouteError(res, e) {
  * `cache` is optional ({ get(path, config), set(path, config, result) }); when
  * provided, identical analyze calls (same path + unchanged config, TTL-bound)
  * are served from cache without re-running the search or the LLM summary.
+ * `admission` is the host "connection" service when available; its
+ * requestRejection applies the DSH admission fence (trusted-host check plus
+ * authenticated browser peer — the same gate first-party channels get).
  * Guards default to the built-in implementations above; pass null to use them
  * explicitly or omit for the same effect.
  */
-export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyzeProject, cache, guards = {} }) {
+export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyzeProject, cache, guards = {}, admission = null }) {
   const rejectOrigin = guards.rejectForeignOrigin ?? rejectForeignOrigin
   const readBodyFn = guards.readBody ?? readBody
+  // m10615: route the requests through the host admission fence when the
+  // connection service exposes requestRejection (catalog review on
+  // awesome-dsh-plugin#20112 flagged our raw webServer.register routes as
+  // callable by any web page). Feature-detected: a host without the service
+  // keeps the built-in foreign-Origin check below.
+  const admissionGate = admission && typeof admission.requestRejection === 'function'
+    ? (req, res) => {
+        const rejection = admission.requestRejection(req)
+        if (rejection === undefined) return false
+        res.writeHead(rejection)
+        res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
+        return true
+      }
+    : null
+  const gate = admissionGate ?? rejectOrigin
 
   const analyzeHandler = async (req, res) => {
-    if (rejectOrigin(req, res)) return
+    if (gate(req, res)) return
     try {
       let body = {}
       try {
@@ -147,7 +165,7 @@ export function registerAnalyzeRoute({ webServer, loadConfig, saveConfig, analyz
   // The config route is only registered when loadConfig is provided.
   if (loadConfig) {
     const configHandler = async (req, res) => {
-      if (rejectOrigin(req, res)) return
+      if (gate(req, res)) return
       // GET: read-only return of the current config (settings-page prefill).
       if (req.method === 'GET') {
         try {

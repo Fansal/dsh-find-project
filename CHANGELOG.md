@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Host admission fence on the HTTP routes** (m10615): the two POST routes are now gated by
+  the host `connection.requestRejection` check — the same Host/Origin plus authenticated-peer
+  fence first-party channels get — so a web page open in the browser can no longer call them
+  anonymously. Feature-detected with a fallback to the built-in foreign-Origin check on hosts
+  without the service; `engines.dsh` now declares the verified floor `>=0.2.1-rc.2`.
 - **Skill projects route to the catalog** (m10364): the catalog carries 221 entries under
   `metadata.category: skill`, so a skill project is now answered there instead of spending
   GitHub quota. `planSources('skill')` returns `['catalog', 'github']`.

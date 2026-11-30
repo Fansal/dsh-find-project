@@ -9,7 +9,11 @@ import { defineAgentTool, runAgentSearch } from './tool.js'
 import { registerAutoTrigger } from './auto.js'
 
 export const name = 'dsh-find-project'
-export const inject = ['webServer', 'tools']
+// m10615: connection provides the host admission fence
+// (connection.requestRejection) for our HTTP routes — the same service the
+// first-party channels gate with. It is the desktop's core browser-auth
+// service, so it is as guaranteed as webServer itself.
+export const inject = ['webServer', 'tools', 'connection']
 
 const hereDir = dirname(fileURLToPath(import.meta.url))
 
@@ -137,6 +141,9 @@ export function apply(ctx) {
   const cache = createResultCache() // TTL 10min, max 8 entries, config-change invalidates
   ctx.effect(() => registerAnalyzeRoute({
     webServer: ctx.webServer,
+    // m10615: the connection service gates our routes with the DSH admission
+    // fence; route.js falls back to the foreign-Origin check when absent.
+    admission: ctx.get?.('connection') ?? null,
     loadConfig,
     saveConfig,
     analyzeProject: analyze,
