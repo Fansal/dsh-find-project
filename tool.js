@@ -13,8 +13,11 @@
 
 import { loadConfig } from './config.js'
 import { analyzeProject } from './analyze.js'
+import { classifyProject, planSources } from './classify.js'
 import { fetchRepoIssues, fetchRepoReadme } from './github.js'
+import { extractKeywords, readProjectIntent } from './intent.js'
 import { sanitizeText } from './query.js'
+import { searchCatalog, searchNpm } from './sources.js'
 
 export const AGENT_TOOL_NAME = 'find_similar_repos'
 // Conversation display budget: 8 items is readable in a chat turn; the panel
@@ -111,6 +114,53 @@ export function dropSelfRepos(repos, remote) {
 }
 
 /**
+ * m09862: classification needs the intent, but a missing/unreadable directory
+ * must not blow up before the normal error mapping runs — analyzeProject still
+ * owns the no-project/no-metadata messages.
+ */
+async function readIntentSafe(path, opts) {
+  const read = opts.readIntent ?? readProjectIntent
+  try {
+    return await read(path)
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * m09862: search the category's own source first. A hit means GitHub is never
+ * called, which is the whole point — the catalog and npm need no token and no
+ * rate-limit budget. A miss (or a source error) falls through to GitHub.
+ *
+ * Returns { repos, source, note } where source is the source that answered, or
+ * null when nothing matched and the caller should use the GitHub path.
+ */
+async function searchOwnSource(category, intent, { keywords, limit, config, opts }) {
+  const terms = keywords.length ? keywords : extractKeywords(intent)
+  if (category === 'dsh-plugin') {
+    const catalog = opts.catalog ?? null
+    const found = await (opts.searchCatalog ?? searchCatalog)(intent, { keywords: terms, limit, catalog })
+    if (Array.isArray(found?.repos) && found.repos.length) {
+      const size = found.catalogSize ?? catalog?.plugins?.length ?? 0
+      return {
+        repos: found.repos,
+        source: 'catalog',
+        note: `DSH 插件目录（${size} 条${found.version ? `，${found.version}` : ''}）`,
+      }
+    }
+    return { repos: [], source: null, note: found?.error ? `插件目录不可用（${found.error}）→ 改用 GitHub` : '插件目录无匹配 → 改用 GitHub' }
+  }
+  if (category === 'app') {
+    const found = await (opts.searchNpm ?? searchNpm)(intent, { keywords: terms, limit, fetchImpl: config.__fetchImpl })
+    if (Array.isArray(found?.repos) && found.repos.length) {
+      return { repos: found.repos, source: 'npm', note: `npm registry（按月下载量排序）` }
+    }
+    return { repos: [], source: null, note: found?.error ? `npm 搜索不可用（${found.error}）→ 改用 GitHub` : 'npm 无匹配 → 改用 GitHub' }
+  }
+  return { repos: [], source: null, note: '' }
+}
+
+/**
  * Run one gated search. Returns a JSON-safe result object (never throws);
  * `renderAgentResult` turns it into the conversation text.
  */
@@ -141,6 +191,14 @@ export async function runAgentSearch(args, opts = {}) {
   // exactly this 403 spiral). Explicit true/false always wins.
   const hasToken = typeof config.token === 'string' && config.token.trim() !== ''
   const wantEvidence = args?.evidence === true ? true : args?.evidence === false ? false : hasToken
+  // m09862: classify the project BEFORE searching, because the category picks
+  // the data source. A dsh plugin is answered by the DSH catalog, an app by the
+  // npm registry, a skill (and anything unrecognised) by GitHub. The read is
+  // repeated inside analyzeProject, but it is two file reads — cheaper than
+  // sending a dsh-plugin query to GitHub and wading through namesakes.
+  const intent = await readIntentSafe(path, opts)
+  const classification = classifyProject(path, intent)
+  const sources = planSources(classification.category)
   // m08472-2: the per-turn auto trigger would otherwise re-spend the whole
   // GitHub budget on every message. Same cache as the route path (10 min TTL,
   // config snapshot in the key), plus the search shape (keywords/limit/evidence).
@@ -152,6 +210,53 @@ export async function runAgentSearch(args, opts = {}) {
     if (hit) return hit
   }
   try {
+    const own = sources[0] === 'github' ? null : await searchOwnSource(classification.category, intent, { keywords, limit, config, opts })
+    if (own && own.source && own.repos.length) {
+      // m09862: the category's own source answered — GitHub is never called, so
+      // there is nothing to collect README/issue evidence from (catalog and npm
+      // entries carry no repo materials). The brief says so explicitly.
+      const repos = dropSelfRepos(own.repos.map((r) => ({
+        full_name: r.full_name ?? null,
+        html_url: r.html_url ?? null,
+        description: typeof r.description === 'string' ? r.description : null,
+        stargazers_count: r.stargazers_count ?? 0,
+        language: r.language ?? null,
+        relevance: r.relevance ?? 0,
+        updated_at: typeof r.updated_at === 'string' ? r.updated_at.slice(0, 10) : null,
+        topics: Array.isArray(r.topics) ? r.topics.slice(0, 5) : [],
+        source: r.source ?? own.source,
+        install: typeof r.install === 'string' ? r.install : null,
+        downloads: typeof r.downloads === 'number' ? r.downloads : null,
+      })), intent.remote ?? null)
+      const result = {
+        enabled: true,
+        category: classification.category,
+        categoryConfidence: classification.confidence,
+        categoryReasons: classification.reasons,
+        source: own.source,
+        sourceNote: own.note,
+        sourcesTried: [own.source],
+        project: {
+          name: intent.name ?? null,
+          language: intent.language ?? null,
+          path,
+          detectedPath: intent.detectedPath ?? null,
+          description: intent.description ?? null,
+          keywords: Array.isArray(intent.keywords) ? intent.keywords : [],
+          deps: Array.isArray(intent.deps) ? intent.deps : [],
+          remote: intent.remote ?? null,
+        },
+        querySource: keywords.length ? 'agent-keywords' : 'heuristic',
+        poolSize: own.repos.length,
+        returned: repos.length,
+        repos,
+        evidence: [],
+        evidenceNote: '该数据源不提供 README/issue，报告请基于候选的用途、安装方式与下载量对比。',
+      }
+      if (cache) cache.set(cacheKey, cacheSignature, result)
+      return result
+    }
+
     const out = await analyze(path, {
       config: { ...config, limit },
       keywordOverride: keywords.length ? keywords : undefined,
@@ -169,10 +274,19 @@ export async function runAgentSearch(args, opts = {}) {
       relevance: r.relevance ?? 0,
       updated_at: typeof r.updated_at === 'string' ? r.updated_at.slice(0, 10) : null,
       topics: Array.isArray(r.topics) ? r.topics.slice(0, 5) : [],
+      source: 'github',
+      install: null,
+      downloads: null,
     })), ownRemote)
     const evidence = wantEvidence ? await collectEvidence(repos, config, opts) : []
     const result = {
       enabled: true,
+      category: classification.category,
+      categoryConfidence: classification.confidence,
+      categoryReasons: classification.reasons,
+      source: 'github',
+      sourceNote: own?.note ?? '',
+      sourcesTried: own ? [own.source ?? sources[0], 'github'] : ['github'],
       project: {
         name: out.projectName ?? null,
         language: out.projectLanguage ?? null,
@@ -188,6 +302,7 @@ export async function runAgentSearch(args, opts = {}) {
       returned: repos.length,
       repos,
       evidence,
+      evidenceNote: null,
     }
     if (cache) cache.set(cacheKey, cacheSignature, result)
     return result
@@ -222,6 +337,43 @@ export async function runAgentSearch(args, opts = {}) {
  * current project's profile, the ranked candidates, and README/issue evidence
  * for the leaders, then tells the agent exactly which four sections to write.
  */
+const CATEGORY_LABELS = Object.freeze({
+  'dsh-plugin': 'dsh 插件',
+  skill: 'skill',
+  app: '应用',
+  unknown: '未归类',
+})
+
+const SOURCE_LABELS = Object.freeze({
+  catalog: 'DSH 插件目录',
+  npm: 'npm registry',
+  github: 'GitHub 搜索',
+})
+
+// m09862: state the classification and which source answered, so a reader can
+// tell a catalog hit from a GitHub hit — and see WHY the category was chosen.
+function sourceLine(value) {
+  const label = CATEGORY_LABELS[value.category] ?? '未归类'
+  const reason = Array.isArray(value.categoryReasons) && value.categoryReasons.length
+    ? `（依据：${value.categoryReasons.join('；')}）`
+    : '（没有识别到 dsh 插件 / skill / 应用的标记，按普通项目处理）'
+  const source = SOURCE_LABELS[value.source] ?? value.source ?? 'GitHub 搜索'
+  const tried = Array.isArray(value.sourcesTried) && value.sourcesTried.length > 1
+    ? `；依次尝试：${value.sourcesTried.map((s) => SOURCE_LABELS[s] ?? s).join(' → ')}`
+    : ''
+  const note = value.sourceNote ? `；${value.sourceNote}` : ''
+  return `分类：${label}${reason} · 数据源：${source}${tried}${note}`
+}
+
+function repoLine(r, i) {
+  const tags = []
+  if (r.source === 'catalog') tags.push('插件目录')
+  if (r.source === 'npm') tags.push('npm')
+  if (typeof r.downloads === 'number') tags.push(`${r.downloads}/月下载`)
+  const suffix = tags.length ? ` · ${tags.join(' · ')}` : ''
+  return `${i + 1}. ${r.full_name ?? '(未命名)'}  ★${r.stargazers_count ?? 0} · 相关度 ${r.relevance ?? 0}${r.language ? ` · ${r.language}` : ''}${r.updated_at ? ` · 更新 ${r.updated_at}` : ''}${suffix}`
+}
+
 function renderAgentResultBody(value) {
   if (!value || typeof value !== 'object') return '工具返回为空。'
   if (value.enabled === false) return String(value.message ?? '该工具在设置中被关闭。')
@@ -229,9 +381,11 @@ function renderAgentResultBody(value) {
   const repos = Array.isArray(value.repos) ? value.repos : []
   const project = value.project ?? {}
   const evidence = Array.isArray(value.evidence) ? value.evidence : []
-  const header = `与「${project.name ?? project.path ?? '当前项目'}」${project.language ? `（${project.language}）` : ''}同类的 GitHub 项目`
+  const header = `与「${project.name ?? project.path ?? '当前项目'}」${project.language ? `（${project.language}）` : ''}同类的项目`
   if (repos.length === 0) {
     return [
+      sourceLine(value),
+      '',
       `${header}：没有找到结果（候选池 ${value.poolSize ?? 0} 条）。`,
       '',
       '换一批搜索词再试一次通常比放弃更有用：',
@@ -254,6 +408,7 @@ function renderAgentResultBody(value) {
 
   const lines = [
     `${header}（候选池 ${value.poolSize ?? 0} 条，返回 ${repos.length} 条；搜索词来源：${value.querySource === 'agent-keywords' ? 'agent 提供的关键词' : '启发式提取'}）`,
+    sourceLine(value),
     '',
     '【本项目】',
     ...(profile.length ? profile : ['- （元数据有限：只有目录与语言，结论请以代码为准）']),
@@ -261,9 +416,10 @@ function renderAgentResultBody(value) {
     '【同类候选】',
   ]
   repos.forEach((r, i) => {
-    lines.push(`${i + 1}. ${r.full_name}  ★${r.stargazers_count} · 相关度 ${r.relevance}${r.language ? ` · ${r.language}` : ''}${r.updated_at ? ` · 更新 ${r.updated_at}` : ''}`)
+    lines.push(repoLine(r, i))
     if (r.description) lines.push(`   ${r.description}`)
     if (Array.isArray(r.topics) && r.topics.length) lines.push(`   topics：${r.topics.join(' / ')}`)
+    if (r.install) lines.push(`   安装/使用：${r.install}`)
     if (r.html_url) lines.push(`   ${r.html_url}`)
   })
 
@@ -282,6 +438,9 @@ function renderAgentResultBody(value) {
         lines.push(`   高频 issue：${e.top_issues.map((x) => `${x.title}（${x.comments} 评论）`).join('；')}`)
       }
     })
+  } else if (value.evidenceNote) {
+    lines.push('')
+    lines.push(`【材料说明】${value.evidenceNote}`)
   }
 
   lines.push('')
@@ -292,7 +451,9 @@ function renderAgentResultBody(value) {
   lines.push('## 改进建议（按对我的项目的价值排序，具体可执行）')
   lines.push('每条先给结论再给依据（引用 full_name / issue 标题）；证据不足的地方明说，不要编造。')
   lines.push('')
-  lines.push('说明：搜索 1-5 次；配置 token 时默认附带前 2 个候选的材料（各 2 次请求），匿名（无 token）时默认只要列表，可用 evidence: true/false 显式覆盖。限流：匿名 10 次/分钟，token 30 次/分钟。')
+  lines.push(value.source === 'github'
+    ? '说明：搜索 1-5 次；配置 token 时默认附带前 2 个候选的材料（各 2 次请求），匿名（无 token）时默认只要列表，可用 evidence: true/false 显式覆盖。限流：匿名 10 次/分钟，token 30 次/分钟。'
+    : '说明：本次由分类对应的数据源直接作答，没有消耗 GitHub 搜索配额。')
   return lines.join('\n')
 }
 
@@ -318,7 +479,10 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
     name: AGENT_TOOL_NAME,
     description:
       'Find GitHub repositories similar to a LOCAL project directory (dsh-find-project host plugin). ' +
-      'Searches GitHub with heuristic query terms extracted from the project metadata (package.json / git remote / README), ' +
+      'The project is first classified into dsh-plugin / skill / app / unknown, and the category picks the data source: ' +
+      'dsh plugins are answered by the DSH plugin catalog, apps by the npm registry (monthly downloads), and skills or ' +
+      'unclassified projects go to GitHub search. A category source that yields nothing falls back to GitHub. ' +
+      'The GitHub path searches with heuristic query terms extracted from the project metadata (package.json / git remote / README), ' +
       'filters keyword-stuffed spam repos, and ranks by relevance (language match + keyword hits + freshness + stars). ' +
       'Use it when the user asks for similar, alternative, or competing open-source projects, references, or prior art ' +
       'for the project in the current working directory, or asks how their project compares to others and what to improve. ' +

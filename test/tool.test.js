@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   AGENT_TOOL_DEFAULT_LIMIT,
   AGENT_TOOL_MAX_LIMIT,
@@ -414,3 +417,142 @@ test('runAgentSearch works without a cache', async () => {
   const out = await runAgentSearch({ path: 'D:/p', evidence: false }, { config: { agentTool: { enabled: true } }, analyze: okAnalyze })
   assert.equal(out.enabled, true)
 })
+
+// ---- m09862: the category picks the data source ----
+
+/** A real temp directory so classifyProject sees the same markers a user has. */
+function projectDir(files = {}, pkg = { name: 'p', version: '0.1.0' }) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-find-tool-'))
+  if (pkg) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg), 'utf-8')
+  for (const [rel, body] of Object.entries(files)) {
+    writeFileSync(join(dir, rel), body, 'utf-8')
+  }
+  return dir
+}
+
+const pluginRepo = {
+  full_name: 'Eray114514/dsh-find-plugins',
+  html_url: 'https://github.com/Eray114514/dsh-find-plugins',
+  description: '找 DSH 插件',
+  stargazers_count: 0,
+  language: null,
+  relevance: 40,
+  updated_at: null,
+  topics: ['tools'],
+  source: 'catalog',
+  install: 'dsh plugin --profile desktop add dsh-find-plugins',
+  downloads: null,
+}
+
+test('a dsh plugin is answered by the catalog without touching GitHub', async () => {
+  const dir = projectDir({ 'cordis.patch.yml': 'id: p\n' })
+  let analyzed = false
+  const out = await runAgentSearch({ path: dir }, {
+    config: { agentTool: { enabled: true } },
+    analyze: async () => { analyzed = true; return {} },
+    readIntent: async () => ({ name: 'p', remote: null }),
+    searchCatalog: async () => ({ repos: [pluginRepo], source: 'catalog', catalogSize: 7331, version: '2026.1130.1' }),
+  })
+  assert.equal(analyzed, false, 'the catalog answered, so GitHub must not be searched')
+  assert.equal(out.category, 'dsh-plugin')
+  assert.equal(out.source, 'catalog')
+  assert.deepEqual(out.sourcesTried, ['catalog'])
+  assert.match(out.sourceNote, /7331/)
+  assert.deepEqual(out.repos.map((r) => r.full_name), ['Eray114514/dsh-find-plugins'])
+  assert.equal(out.repos[0].install, pluginRepo.install)
+  // no repo materials exist for catalog entries, and the brief says so
+  assert.deepEqual(out.evidence, [])
+  assert.match(out.evidenceNote, /不提供 README/)
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
+})
+
+test('a catalog miss falls through to GitHub and records both sources', async () => {
+  const dir = projectDir({ 'cordis.patch.yml': 'id: p\n' })
+  const out = await runAgentSearch({ path: dir, evidence: false }, {
+    config: { agentTool: { enabled: true } },
+    analyze: okAnalyze,
+    readIntent: async () => ({ name: 'p', remote: null }),
+    searchCatalog: async () => ({ repos: [], source: 'catalog', catalogSize: 10 }),
+  })
+  assert.equal(out.category, 'dsh-plugin')
+  assert.equal(out.source, 'github')
+  assert.deepEqual(out.sourcesTried, ['catalog', 'github'])
+  assert.match(out.sourceNote, /改用 GitHub/)
+  assert.equal(out.repos[0].source, 'github')
+})
+
+test('an app project searches the npm registry instead of GitHub', async () => {
+  const dir = projectDir({}, { name: 'p', devDependencies: { electron: '^30' } })
+  let analyzed = false
+  const out = await runAgentSearch({ path: dir }, {
+    config: { agentTool: { enabled: true } },
+    analyze: async () => { analyzed = true; return {} },
+    readIntent: async () => ({ name: 'p', remote: null }),
+    searchNpm: async () => ({
+      repos: [{ ...pluginRepo, full_name: 'o/big-app', source: 'npm', downloads: 100000, install: 'npm install big-app', topics: [] }],
+      source: 'npm',
+    }),
+  })
+  assert.equal(analyzed, false)
+  assert.equal(out.category, 'app')
+  assert.equal(out.source, 'npm')
+  assert.equal(out.repos[0].downloads, 100000)
+})
+
+test('an unclassified project goes straight to GitHub with no extra source', async () => {
+  const dir = projectDir({}, { name: 'p', dependencies: { undici: '^7' } })
+  const out = await runAgentSearch({ path: dir, evidence: false }, {
+    config: { agentTool: { enabled: true } },
+    analyze: okAnalyze,
+    readIntent: async () => ({ name: 'proj', remote: null }),
+  })
+  assert.equal(out.category, 'unknown')
+  assert.equal(out.source, 'github')
+  assert.deepEqual(out.sourcesTried, ['github'])
+  assert.deepEqual(out.categoryReasons, [])
+})
+
+test('the render states the category, the source, and the install command', () => {
+  const text = renderAgentResult({
+    enabled: true,
+    category: 'dsh-plugin',
+    categoryReasons: ['有 cordis.patch.yml（DSH bundle patch）'],
+    source: 'catalog',
+    sourceNote: 'DSH 插件目录（7331 条，2026.1130.1）',
+    sourcesTried: ['catalog'],
+    project: { name: 'proj', language: null, path: 'D:/p', detectedPath: null },
+    querySource: 'heuristic', poolSize: 1, returned: 1,
+    repos: [pluginRepo],
+    evidence: [],
+    evidenceNote: '该数据源不提供 README/issue，报告请基于候选的用途、安装方式与下载量对比。',
+  })
+  assert.match(text, /分类：dsh 插件（依据：有 cordis\.patch\.yml/)
+  assert.match(text, /数据源：DSH 插件目录/)
+  assert.match(text, /7331/)
+  assert.match(text, /安装\/使用：dsh plugin --profile desktop add dsh-find-plugins/)
+  assert.match(text, /插件目录/)
+  assert.match(text, /【材料说明】/)
+  // a non-GitHub source must not advertise the GitHub request budget
+  assert.match(text, /没有消耗 GitHub 搜索配额/)
+  assert.doesNotMatch(text, /限流：匿名 10 次\/分钟/)
+})
+
+test('the render shows the source chain when a category source was tried first', () => {
+  const text = renderAgentResult({
+    enabled: true,
+    category: 'dsh-plugin',
+    categoryReasons: ['有 cordis.patch.yml（DSH bundle patch）'],
+    source: 'github',
+    sourceNote: '插件目录无匹配 → 改用 GitHub',
+    sourcesTried: ['catalog', 'github'],
+    project: { name: 'proj', language: 'JavaScript', path: 'D:/p', detectedPath: null },
+    querySource: 'heuristic', poolSize: 1, returned: 1,
+    repos: [{ full_name: 'x/y', html_url: 'https://github.com/x/y', stargazers_count: 5, language: 'JavaScript', relevance: 70, updated_at: '2026-11-01', topics: [], source: 'github' }],
+    evidence: [],
+  })
+  assert.match(text, /数据源：GitHub 搜索/)
+  assert.match(text, /依次尝试：DSH 插件目录 → GitHub 搜索/)
+  assert.match(text, /改用 GitHub/)
+  assert.match(text, /限流：匿名 10 次\/分钟/)
+})
+

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Category-routed search sources** (m09862): the project is classified before searching —
+  `dsh-plugin` (cordis.patch.yml / `dsh` field / `@deepseek-ai/*` deps / dsh keyword), `skill`
+  (SKILL.md / skills/), `app` (electron / tauri / react-native / expo deps, `bin`, app shell) or
+  `unknown` — and the category picks the data source. dsh plugins are answered by the
+  **DSH plugin catalog** (`dsh-plugin-catalog`, cached 12h under `~/.dsh/cache`, no auth and no
+  rate limit), apps by the **npm registry search** (ranked by monthly downloads), and skills or
+  unclassified projects go to GitHub. A category source that yields nothing (or is unreachable)
+  falls back to GitHub, and the report says which sources were tried. Catalog and npm rows carry
+  their install command and download count; the brief explains that those sources have no
+  README/issue material instead of pretending evidence exists.
 - **Fenced tool output** (m09636): every `find_similar_repos` render is now wrapped between
   separator lines (`━━━━ 找项目 · find_similar_repos ━━━━`) so the search report stands apart
   from the surrounding conversation.
