@@ -164,7 +164,9 @@ export function classifyProject(projectPath, intent = {}) {
 export function planSources(category) {
   if (category === 'dsh-plugin') return ['catalog', 'github']
   if (category === 'app') return ['npm', 'github']
-  // skill: skills.sh has no public API (401/404 as of 2026-11), so agent
-  // skills are still found through GitHub, with skill-flavoured queries.
+  // m10364: the catalog also carries 221 entries under metadata.category
+  // "skill" (measured 2026-11), so a skill search belongs there first instead
+  // of burning GitHub quota. skills.sh itself has no public API (401/404).
+  if (category === 'skill') return ['catalog', 'github']
   return ['github']
 }

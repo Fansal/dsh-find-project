@@ -466,6 +466,25 @@ test('a dsh plugin is answered by the catalog without touching GitHub', async ()
   assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
 })
 
+// m10364: skills route to the catalog too — it carries 221 skill entries, so a
+// skill project no longer spends GitHub quota to find its own kind.
+test('a skill project is answered by the catalog, not GitHub', async () => {
+  const dir = projectDir({ 'SKILL.md': '# skill\n' })
+  let analyzed = false
+  const skillRepo = { ...pluginRepo, full_name: 'someone/dsh-video-skills', topics: ['skill'] }
+  const out = await runAgentSearch({ path: dir }, {
+    config: { agentTool: { enabled: true } },
+    analyze: async () => { analyzed = true; return {} },
+    readIntent: async () => ({ name: 'skills', remote: null }),
+    searchCatalog: async () => ({ repos: [skillRepo], source: 'catalog', catalogSize: 7331 }),
+  })
+  assert.equal(analyzed, false, 'the catalog answered, so GitHub must not be searched')
+  assert.equal(out.category, 'skill')
+  assert.equal(out.source, 'catalog')
+  assert.deepEqual(out.sourcesTried, ['catalog'])
+  assert.deepEqual(out.repos.map((r) => r.full_name), ['someone/dsh-video-skills'])
+})
+
 test('a catalog miss falls through to GitHub and records both sources', async () => {
   const dir = projectDir({ 'cordis.patch.yml': 'id: p\n' })
   const out = await runAgentSearch({ path: dir, evidence: false }, {

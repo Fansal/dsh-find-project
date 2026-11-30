@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Skill projects route to the catalog** (m10364): the catalog carries 221 entries under
+  `metadata.category: skill`, so a skill project is now answered there instead of spending
+  GitHub quota. `planSources('skill')` returns `['catalog', 'github']`.
 - **Category-routed search sources** (m09862): the project is classified before searching —
   `dsh-plugin` (cordis.patch.yml / `dsh` field / `@deepseek-ai/*` deps / dsh keyword), `skill`
   (SKILL.md / skills/), `app` (electron / tauri / react-native / expo deps, `bin`, app shell) or
@@ -28,6 +31,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wins; the tool description and auto-trigger reminder were updated accordingly.
 - **One-sentence install** (m09636): the README now leads with an experimental "just ask DSH"
   install line in addition to the manual profile steps.
+
+### Fixed
+
+- **npm repo names were the whole URL** (m10364): the registry publishes
+  `git+https://github.com/o/r.git`, which the old `^https?://` strip did not match, so
+  `full_name` was printed verbatim as a URL. A shared `githubRepoName()` now normalises
+  `git+https`, `git://`, `ssh` and the `github:o/r` shorthand, and `html_url` is rebuilt from
+  the clean name.
+- **npm results were framework libraries, not apps** (m10364): a downloads-ranked search for
+  "electron app" returned electron/electron, electron-builder and electron/universal — the
+  toolchain, not peers. Framework owners and repos are now demoted (×0.25) rather than
+  dropped, so real apps surface while the ecosystem stays visible.
+- **Duplicate npm rows** (m10364): a repo shipping one package per platform (create-tauri-app)
+  filled four of the top five slots. Rows are now collapsed by `full_name` before trimming.
+- **Catalog matching ignored word rarity** (m10364): plain hit counting gave 「应用」 — present
+  in most catalog descriptions — the same weight as a distinctive word, so unrelated plugins
+  scored a full 20 points. Terms are now weighted by inverse document frequency, so a
+  distinctive term dominates and a ubiquitous one barely moves the score.
 
 ### Removed
 

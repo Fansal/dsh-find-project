@@ -107,8 +107,9 @@ test('a missing directory does not throw and classifies as unknown', () => {
 test('planSources routes each category to its own source, GitHub last', () => {
   assert.deepEqual(planSources('dsh-plugin'), ['catalog', 'github'])
   assert.deepEqual(planSources('app'), ['npm', 'github'])
-  // skills.sh has no public API, so skills and unknowns go straight to GitHub
-  assert.deepEqual(planSources('skill'), ['github'])
+  // m10364: the catalog carries 221 skill entries, so skills go there first
+  // (skills.sh itself has no public API — 401/404 as of 2026-11).
+  assert.deepEqual(planSources('skill'), ['catalog', 'github'])
   assert.deepEqual(planSources('unknown'), ['github'])
   assert.deepEqual(planSources('nonsense'), ['github'])
 })

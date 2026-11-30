@@ -134,6 +134,55 @@ function catalogRepo(plugin) {
 }
 
 /**
+ * Pull "owner/repo" out of the many shapes npm and the catalog publish.
+ *
+ * m10364: npm's links.repository is usually `git+https://github.com/o/r.git`,
+ * and the old `^https?://` strip left the whole URL in full_name — it showed up
+ * verbatim in the brief. Handles git+https, git://, ssh, `github:o/r` shorthand.
+ */
+export function githubRepoName(url) {
+  if (typeof url !== 'string') return null
+  const s = url.trim()
+  if (!s) return null
+  const shorthand = s.match(/^github:([\w.-]+)\/([\w.-]+?)(?:\.git)?$/i)
+  if (shorthand) return `${shorthand[1]}/${shorthand[2]}`
+  const m = s.match(/^(?:git\+)?(?:https?|git|ssh):\/\/(?:[^@/]+@)?(?:www\.)?github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i)
+  if (m) return `${m[1]}/${m[2]}`
+  return null
+}
+
+// Framework and toolchain repos dominate a downloads-ranked search for words
+// like "electron" or "tauri", so an app project used to get back the framework
+// itself instead of comparable apps. They stay in the list, demoted.
+const FRAMEWORK_OWNERS = /^(electron|electron-userland|tauri-apps|nwjs|expo|react-native-community|capacitorjs|ionic-team|neutralinojs|wailsapp|sveltejs|vercel)$/i
+const FRAMEWORK_REPOS = /^(electron\/electron|tauri-apps\/tauri|nwjs\/nw\.js|expo\/expo|vercel\/pkg|electron\/fiddle)$/i
+const FRAMEWORK_PENALTY = 0.25
+
+function isFrameworkRepo(fullName) {
+  if (typeof fullName !== 'string') return false
+  if (FRAMEWORK_REPOS.test(fullName)) return true
+  const owner = fullName.split('/')[0] ?? ''
+  return FRAMEWORK_OWNERS.test(owner)
+}
+
+/** Collapse duplicate rows (same repo shipped under several npm packages). */
+function dedupeRepos(repos) {
+  const seen = new Map()
+  for (const repo of repos) {
+    const key = repo.full_name ?? repo.html_url
+    if (!key) continue
+    const prev = seen.get(key)
+    if (!prev) {
+      seen.set(key, repo)
+      continue
+    }
+    // keep the row with the strongest signal, but never lose a description
+    if ((repo.relevance ?? 0) > (prev.relevance ?? 0)) seen.set(key, { ...repo, description: repo.description ?? prev.description })
+  }
+  return [...seen.values()]
+}
+
+/**
  * Search the DSH plugin catalog with the project's keywords.
  * Returns the GitHub-shaped repo list (empty when nothing matches).
  */
@@ -142,22 +191,48 @@ export async function searchCatalog(intent, { keywords, limit = 20, home, catalo
   const plugins = Array.isArray(loaded?.plugins) ? loaded.plugins : []
   if (plugins.length === 0) return { repos: [], source: 'catalog', error: loaded?.error ?? null, catalogSize: 0 }
   const terms = (Array.isArray(keywords) && keywords.length ? keywords : []).map((w) => String(w).toLowerCase())
+  const hays = plugins.map((plugin) => [
+    plugin?.name, plugin?.title,
+    plugin?.description?.zh, plugin?.description?.en, plugin?.description,
+    plugin?.metadata?.category,
+    ...(Array.isArray(plugin?.metadata?.keywords) ? plugin.metadata.keywords : []),
+  ].filter(Boolean).join(' ').toLowerCase())
+
+  // m10364: plain hit counting gave a common Chinese word like 「应用」 the same
+  // weight as a distinctive one, so the catalog's own high-frequency words
+  // returned unrelated plugins. Weight each term by inverse document frequency
+  // instead: a term present in most entries is nearly worthless as a signal.
+  const n = plugins.length
+  const weights = terms.map((t) => {
+    let df = 0
+    for (const hay of hays) if (t && hay.includes(t)) df += 1
+    return { term: t, df, idf: t ? Math.log(1 + n / Math.max(1, df)) : 0 }
+  })
+  const maxIdf = Math.max(...weights.map((w) => w.idf), 1e-9)
   const scored = []
-  for (const plugin of plugins) {
-    const hay = [
-      plugin?.name, plugin?.title,
-      plugin?.description?.zh, plugin?.description?.en, plugin?.description,
-      plugin?.metadata?.category,
-      ...(Array.isArray(plugin?.metadata?.keywords) ? plugin.metadata.keywords : []),
-    ].filter(Boolean).join(' ').toLowerCase()
+  for (let i = 0; i < plugins.length; i += 1) {
+    const hay = hays[i]
+    let weight = 0
     let hits = 0
-    for (const t of terms) if (t && hay.includes(t)) hits += 1
+    for (const w of weights) {
+      if (w.term && hay.includes(w.term)) {
+        weight += w.idf
+        hits += 1
+      }
+    }
     if (hits === 0) continue
-    scored.push({ plugin, hits })
+    scored.push({ plugin: plugins[i], hits, weight })
   }
-  scored.sort((a, b) => b.hits - a.hits || String(a.plugin?.title ?? '').localeCompare(String(b.plugin?.title ?? '')))
+  scored.sort((a, b) => b.weight - a.weight || String(a.plugin?.title ?? '').localeCompare(String(b.plugin?.title ?? '')))
+  const repos = dedupeRepos(scored.map((x) => ({
+    ...catalogRepo(x.plugin),
+    // Each matched term is worth up to 20 points, scaled by how informative it
+    // is against the most informative term. Matching only ubiquitous words
+    // therefore scores low, while a distinctive word scores near its full value.
+    relevance: Math.min(100, Math.round((20 * x.weight) / maxIdf)),
+  })))
   return {
-    repos: scored.slice(0, limit).map((x) => ({ ...catalogRepo(x.plugin), relevance: Math.min(100, x.hits * 20) })),
+    repos: repos.slice(0, limit),
     source: 'catalog',
     error: loaded?.error ?? null,
     catalogSize: plugins.length,
@@ -169,9 +244,12 @@ function npmRepo(obj) {
   const pkg = obj?.package ?? {}
   const repoUrl = typeof pkg.links?.repository === 'string' ? pkg.links.repository : null
   const homepage = typeof pkg.links?.homepage === 'string' ? pkg.links.homepage : null
+  // m10364: normalise the repo URL once — full_name is used as a display key
+  // and as the evidence lookup key, so it must be exactly "owner/repo".
+  const ghName = githubRepoName(repoUrl) ?? githubRepoName(homepage)
   return {
-    full_name: repoUrl ? repoUrl.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '') : pkg.name ?? null,
-    html_url: repoUrl ?? homepage ?? (pkg.name ? `https://www.npmjs.com/package/${pkg.name}` : null),
+    full_name: ghName ?? pkg.name ?? null,
+    html_url: ghName ? `https://github.com/${ghName}` : (repoUrl ?? homepage ?? (pkg.name ? `https://www.npmjs.com/package/${pkg.name}` : null)),
     description: typeof pkg.description === 'string' ? pkg.description : null,
     stargazers_count: 0,
     language: null,
@@ -198,8 +276,16 @@ export async function searchNpm(intent, { keywords, limit = 20, fetchImpl } = {}
     const j = await r.json()
     const objects = Array.isArray(j?.objects) ? j.objects : []
     const repos = objects.map(npmRepo).filter((x) => x.full_name || x.html_url)
-    for (const repo of repos) repo.relevance = Math.min(100, Math.round((repo.downloads ? Math.log10(repo.downloads + 1) : 0) * 12))
-    return { repos: repos.slice(0, limit), source: 'npm', error: null, total: j?.total ?? null }
+    for (const repo of repos) {
+      const base = repo.downloads ? Math.log10(repo.downloads + 1) * 12 : 0
+      // m10364: a framework repo is the ecosystem, not a peer — demote it so
+      // real apps surface, without dropping it from the answer.
+      repo.relevance = Math.min(100, Math.round(base * (isFrameworkRepo(repo.full_name) ? FRAMEWORK_PENALTY : 1)))
+    }
+    // m10364: the same repo ships as many platform packages (create-tauri-app
+    // filled four slots), so collapse duplicates before trimming to the limit.
+    const unique = dedupeRepos(repos).sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0))
+    return { repos: unique.slice(0, limit), source: 'npm', error: null, total: j?.total ?? null }
   } catch (e) {
     return { repos: [], source: 'npm', error: e?.message ?? String(e), total: null }
   }

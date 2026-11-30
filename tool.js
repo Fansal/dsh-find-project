@@ -137,7 +137,9 @@ async function readIntentSafe(path, opts) {
  */
 async function searchOwnSource(category, intent, { keywords, limit, config, opts }) {
   const terms = keywords.length ? keywords : extractKeywords(intent)
-  if (category === 'dsh-plugin') {
+  // m10364: the catalog answers skills too — it carries 221 entries under
+  // metadata.category "skill", so routing skills there avoids GitHub quota.
+  if (category === 'dsh-plugin' || category === 'skill') {
     const catalog = opts.catalog ?? null
     const found = await (opts.searchCatalog ?? searchCatalog)(intent, { keywords: terms, limit, catalog })
     if (Array.isArray(found?.repos) && found.repos.length) {
@@ -480,7 +482,7 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
     description:
       'Find GitHub repositories similar to a LOCAL project directory (dsh-find-project host plugin). ' +
       'The project is first classified into dsh-plugin / skill / app / unknown, and the category picks the data source: ' +
-      'dsh plugins are answered by the DSH plugin catalog, apps by the npm registry (monthly downloads), and skills or ' +
+      'dsh plugins and skills are answered by the DSH plugin catalog, apps by the npm registry (monthly downloads), and ' +
       'unclassified projects go to GitHub search. A category source that yields nothing falls back to GitHub. ' +
       'The GitHub path searches with heuristic query terms extracted from the project metadata (package.json / git remote / README), ' +
       'filters keyword-stuffed spam repos, and ranks by relevance (language match + keyword hits + freshness + stars). ' +

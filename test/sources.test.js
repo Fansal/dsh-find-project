@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { catalogCachePath, loadCatalog, searchCatalog, searchNpm } from '../sources.js'
+import { catalogCachePath, githubRepoName, loadCatalog, searchCatalog, searchNpm } from '../sources.js'
 
 // m09862: the catalog and npm adapters must return the SAME repo shape the
 // GitHub path produces (full_name / stargazers_count / updated_at / topics), or
@@ -149,7 +149,9 @@ test('searchNpm maps registry objects and ranks by monthly downloads', async () 
   assert.match(seen[0], /registry\.npmjs\.org\/-\/v1\/search\?text=desktop%20app/)
   const [big, tiny] = out.repos
   assert.equal(big.full_name, 'o/big-app')
-  assert.equal(big.html_url, 'https://github.com/o/big-app.git')
+  // m10364: html_url is rebuilt from the normalised name, so the .git suffix
+  // does not leak into a link the user might click.
+  assert.equal(big.html_url, 'https://github.com/o/big-app')
   assert.equal(big.downloads, 100000)
   assert.equal(big.updated_at, '2026-11-20')
   assert.ok(big.relevance > tiny.relevance)
@@ -170,4 +172,119 @@ test('searchNpm without keywords does not call the network', async () => {
   const out = await searchNpm({}, { keywords: [], fetchImpl: async () => { called = true } })
   assert.deepEqual(out.repos, [])
   assert.equal(called, false)
+})
+
+// ---- m10364: the four quality fixes measured against the real registries ----
+
+test('githubRepoName normalises every repository URL shape npm publishes', () => {
+  // npm sends git+https far more often than plain https, and the old regex
+  // missed it — the whole URL ended up printed as a repo name.
+  assert.equal(githubRepoName('git+https://github.com/electron/notarize.git'), 'electron/notarize')
+  assert.equal(githubRepoName('https://github.com/o/r.git'), 'o/r')
+  assert.equal(githubRepoName('https://github.com/o/r'), 'o/r')
+  assert.equal(githubRepoName('git://github.com/o/r.git'), 'o/r')
+  assert.equal(githubRepoName('git+ssh://git@github.com/o/r.git'), 'o/r')
+  assert.equal(githubRepoName('github:o/r'), 'o/r')
+  assert.equal(githubRepoName('https://gitlab.com/o/r'), null)
+  assert.equal(githubRepoName(''), null)
+  assert.equal(githubRepoName(null), null)
+})
+
+test('searchNpm turns a git+https repository into a clean full_name', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({
+      objects: [{
+        package: {
+          name: '@electron/notarize',
+          description: 'notarize',
+          links: { repository: 'git+https://github.com/electron/notarize.git' },
+        },
+        downloads: { monthly: 1000 },
+        updated: '2026-11-20T00:00:00Z',
+      }],
+    }),
+  })
+  const out = await searchNpm({}, { keywords: ['notarize'], fetchImpl })
+  assert.equal(out.repos[0].full_name, 'electron/notarize')
+  assert.equal(out.repos[0].html_url, 'https://github.com/electron/notarize')
+})
+
+test('searchNpm collapses one repo shipped as many packages', async () => {
+  // create-tauri-app publishes a package per platform and used to fill four
+  // of the top five slots with the same repository.
+  const pkg = (name, monthly) => ({
+    package: { name, description: `${name} binary`, links: { repository: 'git+https://github.com/tauri-apps/create-tauri-app.git' } },
+    downloads: { monthly },
+    updated: '2026-11-01T00:00:00Z',
+  })
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({
+      objects: [pkg('a', 90000), pkg('b', 40000), pkg('c', 20000), {
+        package: { name: 'real-app', description: 'a real app', links: { repository: 'https://github.com/someone/real-app' } },
+        downloads: { monthly: 5000 },
+        updated: '2026-11-01T00:00:00Z',
+      }],
+    }),
+  })
+  const out = await searchNpm({}, { keywords: ['tauri', 'app'], limit: 10, fetchImpl })
+  const names = out.repos.map((r) => r.full_name)
+  assert.equal(names.length, 2, 'the four platform packages collapse into one row')
+  assert.deepEqual([...new Set(names)].length, names.length)
+  assert.ok(names.includes('tauri-apps/create-tauri-app'))
+  assert.ok(names.includes('someone/real-app'))
+})
+
+test('searchNpm demotes the framework itself so real apps surface', async () => {
+  // The measured failure: searching electron+app returned electron/electron,
+  // electron-builder, electron/universal… i.e. the toolchain, not peers.
+  const row = (name, repo, monthly) => ({
+    package: { name, description: name, links: { repository: repo } },
+    downloads: { monthly },
+    updated: '2026-11-01T00:00:00Z',
+  })
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({
+      objects: [
+        row('electron', 'git+https://github.com/electron/electron.git', 50000000),
+        row('electron-builder', 'git+https://github.com/electron-userland/electron-builder.git', 38000000),
+        row('my-notebook', 'https://github.com/someone/my-notebook', 4000),
+      ],
+    }),
+  })
+  const out = await searchNpm({}, { keywords: ['electron', 'app'], limit: 10, fetchImpl })
+  const byName = new Map(out.repos.map((r) => [r.full_name, r.relevance]))
+  const app = byName.get('someone/my-notebook')
+  const framework = byName.get('electron/electron')
+  assert.ok(app > framework, `the app (${app}) should outrank the framework (${framework})`)
+})
+
+test('searchCatalog weights a distinctive term above a ubiquitous one', async () => {
+  // Measured failure: 「应用」 appears in most catalog descriptions, so plain
+  // hit counting gave unrelated plugins a full score. IDF must separate them.
+  const bulk = []
+  for (let i = 0; i < 40; i += 1) {
+    bulk.push({
+      name: `filler-${i}`,
+      title: `filler/filler-${i}`,
+      description: { zh: '一个桌面应用，支持多种功能。', en: 'A desktop application.' },
+      metadata: { category: 'tools' },
+    })
+  }
+  const distinctive = {
+    name: 'dsh-video-skills',
+    title: 'someone/dsh-video-skills',
+    description: { zh: '视频剪辑技能包，提供转场与字幕。', en: 'Video editing skills.' },
+    metadata: { category: 'skill' },
+  }
+  const catalog = { plugins: [...bulk, distinctive] }
+  const out = await searchCatalog({}, { keywords: ['应用', '视频'], catalog })
+  assert.equal(out.repos[0].full_name, 'someone/dsh-video-skills')
+  assert.ok(out.repos[0].relevance > (out.repos[1]?.relevance ?? 0), 'the distinctive term must dominate')
+  // entries matching only the ubiquitous word still score, but far lower
+  const filler = out.repos.find((r) => r.full_name.startsWith('filler/'))
+  assert.ok(filler, 'ubiquitous-word matches are still returned')
+  assert.ok(filler.relevance < out.repos[0].relevance)
 })
