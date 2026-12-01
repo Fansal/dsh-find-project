@@ -525,9 +525,10 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       render: (_args, value) => [{ type: 'text', text: render(value) }],
     },
     execute: async (args) => runSearch({ path: args?.path, keywords: args?.keywords, limit: args?.limit, evidence: args?.evidence }),
-    // Declarative only (the harness does not enforce it without a timeout
-    // policy): sits above the real budget — a full 5-query search over the
-    // public API settles well inside 30s on a working network.
-    timeoutMs: 30_000,
+    // m11046: the harness DOES enforce this one — a cold catalog download
+    // (~40s measured) blew the old 30s budget on every TTL expiry and killed
+    // the refresh before it could write the cache, bricking the catalog route.
+    // 120s fits the worst legitimate cold start (20s metadata + 90s download).
+    timeoutMs: 120_000,
   })
 }

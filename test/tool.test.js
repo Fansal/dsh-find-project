@@ -349,6 +349,8 @@ test('defineAgentTool builds the find_similar_repos definition via the injected 
   assert.equal(def.parameters.path.required, true)
   assert.equal(def.parameters.evidence.type, 'boolean')
   assert.deepEqual(def.output.schema, { type: 'object', additionalProperties: true })
+  // m11046: the budget must cover a cold catalog download (~40s measured)
+  assert.equal(def.timeoutMs, 120_000)
   const exec = await def.execute({ path: 'P', keywords: 'k', limit: 3, evidence: false })
   assert.deepEqual(exec.args, { path: 'P', keywords: 'k', limit: 3, evidence: false })
   const rendered = def.output.render({}, { enabled: false, message: 'm' })

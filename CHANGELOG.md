@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-01
+
+### Added
+
+- **npm / CI badges** on the README.
+- The CI matrix now also runs on **windows-latest** — the suite has
+  platform-dependent assumptions (`path.isAbsolute`, path shapes), and Windows is
+  where the plugin is developed.
+
+### Changed
+
+- **The per-turn reminder follows the real project directory** (m11047): the
+  injected path is now the intent's `detectedPath` when the session cwd is not
+  itself a project (child-project detection), and the reminder explicitly flags a
+  cwd without project markers. Previously a bare directory name was sent as-is,
+  which made the tool search garbage terms and burn the GitHub quota.
+
+### Fixed
+
+- **The catalog route bricked itself on cache expiry** (m11047): the cold catalog
+  download (~40s measured) exceeded the agent tool's 30s budget, so the refresh
+  was killed before it could write the cache — every call after the 12h TTL
+  expired timed out, and each timed-out call failed to refresh the cache again,
+  forever. The tool budget is now 120s, a stale cache is served immediately while
+  the refresh runs in the background (stale-while-revalidate), and curl is capped
+  at 90s so a cold start fits the budget. Only a missing cache still downloads
+  synchronously.
+- **The catalog source was Windows-only** (m11047): the extractor hardcoded
+  `curl.exe`/`tar.exe`, so on macOS/Linux hosts the catalog silently failed and
+  every search fell back to GitHub. Binary names now follow the platform
+  (`binNames()`).
+
 ## [0.3.1] - 2026-12-01
 
 ### Fixed

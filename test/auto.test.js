@@ -57,6 +57,30 @@ test('buildAutoReminder names the tool, the directory and the opt-out rule', () 
   assert.match(text, /四节/)
 })
 
+test('buildAutoReminder points at a detected child project instead of the cwd (m11047)', () => {
+  const child = process.platform === 'win32' ? 'D:\\works\\parent\\real-app' : '/works/parent/real-app'
+  const msg = buildAutoReminder(CWD, { detectedPath: child, nameSource: 'child-pkg' })
+  const text = msg.content[0].text
+  assert.ok(text.includes(child))
+  assert.ok(text.includes(CWD))
+  assert.doesNotMatch(text, /没有识别到项目标记/)
+})
+
+test('buildAutoReminder flags a cwd without project markers (m11047)', () => {
+  const msg = buildAutoReminder(CWD, { nameSource: 'basename' })
+  const text = msg.content[0].text
+  assert.match(text, /没有识别到项目标记/)
+  assert.match(text, /path 请传那个目录/)
+  assert.ok(text.includes(CWD))
+})
+
+test('buildAutoReminder stays quiet when the cwd is the project itself (m11047)', () => {
+  const msg = buildAutoReminder(CWD, { nameSource: 'pkg', detectedPath: CWD })
+  const text = msg.content[0].text
+  assert.doesNotMatch(text, /没有识别到项目标记/)
+  assert.ok(text.includes(CWD))
+})
+
 test('registerAutoTrigger hooks agent/pre-step with prepend', () => {
   const { registered } = harness()
   assert.equal(registered.event, 'agent/pre-step')

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { catalogCachePath, githubRepoName, loadCatalog, searchCatalog, searchNpm } from '../sources.js'
+import { binNames, catalogCachePath, githubRepoName, loadCatalog, searchCatalog, searchNpm } from '../sources.js'
 
 // m09862: the catalog and npm adapters must return the SAME repo shape the
 // GitHub path produces (full_name / stargazers_count / updated_at / topics), or
@@ -64,17 +64,50 @@ test('loadCatalog fetches and caches when the cache is missing or stale', async 
   assert.equal(again.version, 'v2')
 })
 
-test('loadCatalog falls back to a stale cache and never throws', async () => {
-  const { mkdirSync, writeFileSync } = await import('node:fs')
+test('a stale cache answers immediately while the refresh runs in the background (m11046)', async () => {
+  const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs')
   const home = mkdtempSync(join(tmpdir(), 'dsh-find-sources-'))
   mkdirSync(join(home, '.dsh', 'cache'), { recursive: true })
   writeFileSync(catalogCachePath(home), JSON.stringify({ version: 'old', plugins: PLUGINS }), 'utf-8')
   // ttlMs -1 forces the cache to look stale regardless of file-mtime clock
   // skew (on Windows mtime can sit a hair in the future of Date.now()).
+  // The fetch never resolves until we allow it: the answer must not wait.
+  let allow = null
+  const gate = new Promise((resolve) => { allow = resolve })
+  const out = await loadCatalog({
+    home,
+    ttlMs: -1,
+    fetchImpl: async () => { await gate; return { dist: { tarball: 'https://x/catalog.tgz' }, version: 'new' } },
+    extractImpl: async () => [PLUGINS[0]],
+  })
+  assert.equal(out.stale, true)
+  assert.equal(out.cached, true)
+  assert.equal(out.fetched, false)
+  assert.equal(out.version, 'old')
+  assert.equal(out.plugins.length, 2)
+  // the background refresh has not rewritten the cache yet
+  assert.equal(JSON.parse(readFileSync(catalogCachePath(home), 'utf-8')).version, 'old')
+  allow()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(JSON.parse(readFileSync(catalogCachePath(home), 'utf-8')).version, 'new')
+})
+
+test('a failing background refresh is swallowed and the stale copy stays (m11046)', async () => {
+  const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs')
+  const home = mkdtempSync(join(tmpdir(), 'dsh-find-sources-'))
+  mkdirSync(join(home, '.dsh', 'cache'), { recursive: true })
+  writeFileSync(catalogCachePath(home), JSON.stringify({ version: 'old', plugins: PLUGINS }), 'utf-8')
   const out = await loadCatalog({ home, ttlMs: -1, fetchImpl: async () => { throw new Error('offline') } })
   assert.equal(out.stale, true)
   assert.equal(out.plugins.length, 2)
-  assert.match(out.error, /offline/)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(JSON.parse(readFileSync(catalogCachePath(home), 'utf-8')).version, 'old')
+})
+
+test('binNames picks the Windows binaries only on Windows (m11046)', () => {
+  assert.deepEqual(binNames('win32'), { curl: 'curl.exe', tar: 'tar.exe' })
+  assert.deepEqual(binNames('linux'), { curl: 'curl', tar: 'tar' })
+  assert.deepEqual(binNames('darwin'), { curl: 'curl', tar: 'tar' })
 })
 
 test('loadCatalog returns an empty list (not an error) when nothing is available', async () => {

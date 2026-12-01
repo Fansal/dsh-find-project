@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { readProjectIntent } from './intent.js'
 
 /**
  * m08472: turn the settings switch into an actual trigger.
@@ -19,20 +20,34 @@ import { isAbsolute } from 'node:path'
 
 export const AUTO_SOURCE = 'dsh-find-project'
 
-/** Build the reminder message. Plain object: same shape the host plugins use. */
-export function buildAutoReminder(cwd) {
-  const text = [
+/** Build the reminder message. Plain object: same shape the host plugins use.
+ *  m11047: `intent` (from readProjectIntent) lets the reminder point at the
+ *  real project when the session cwd is not one — a bare directory name used
+ *  to send the tool searching garbage terms and burn the GitHub quota. */
+export function buildAutoReminder(cwd, intent = null) {
+  const detected = typeof intent?.detectedPath === 'string' && intent.detectedPath && intent.detectedPath !== cwd
+    ? intent.detectedPath
+    : null
+  const lines = [
     '[dsh-find-projects] 自动找项目已开启。',
     '',
-    `在回答本轮问题之前，先调用 find_similar_repos 工具，path 传当前项目目录：${cwd}`,
-    '（可选：keywords 传你认为更精准的检索词；evidence 在配置了 GitHub token 时默认开启、匿名时默认关闭，开启会附带候选的 README 摘要与高频 issue。）',
-    '',
-    '拿到结果后：',
-    '- 本轮问题与「项目定位 / 功能 / 改进方向」相关 → 按工具输出末尾【请据此输出】的四节模板（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议）给出对比报告；',
-    '- 本轮问题与该主题无关（例如只查一个语法、跑一条命令）→ 忽略这条提醒，不要调用工具，也不要向用户提这件事。',
-    '',
-    '（配置 token 时首次调用约 9 次 GitHub 请求，匿名时默认只要列表约 5 次；同一目录 10 分钟内的重复调用走缓存，不再发请求。）',
-  ].join('\n')
+  ]
+  if (detected) {
+    lines.push(`在回答本轮问题之前，先调用 find_similar_repos 工具，path 传项目目录：${detected}（在 ${cwd} 里识别到的项目）`)
+  } else {
+    lines.push(`在回答本轮问题之前，先调用 find_similar_repos 工具，path 传当前项目目录：${cwd}`)
+  }
+  if (!detected && (!intent || intent.nameSource === 'basename')) {
+    lines.push('注意：当前目录没有识别到项目标记（package.json / git remote）——若要分析的项目在别的目录，path 请传那个目录。')
+  }
+  lines.push('（可选：keywords 传你认为更精准的检索词；evidence 在配置了 GitHub token 时默认开启、匿名时默认关闭，开启会附带候选的 README 摘要与高频 issue。）')
+  lines.push('')
+  lines.push('拿到结果后：')
+  lines.push('- 本轮问题与「项目定位 / 功能 / 改进方向」相关 → 按工具输出末尾【请据此输出】的四节模板（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议）给出对比报告；')
+  lines.push('- 本轮问题与该主题无关（例如只查一个语法、跑一条命令）→ 忽略这条提醒，不要调用工具，也不要向用户提这件事。')
+  lines.push('')
+  lines.push('（配置 token 时首次调用约 9 次 GitHub 请求，匿名时默认只要列表约 5 次；同一目录 10 分钟内的重复调用走缓存，不再发请求。）')
+  const text = lines.join('\n')
   return {
     role: 'user',
     id: `dsh-find-auto-${randomUUID()}`,
@@ -77,7 +92,15 @@ export function registerAutoTrigger(ctx, { loadConfig, isReady = () => true } = 
       if (messages.some((m) => typeof m?.id === 'string' && m.id.startsWith('dsh-find-auto-'))) {
         return decision
       }
-      return { ...decision, messages: [...messages, buildAutoReminder(cwd)] }
+      // m11047: read the intent once so the reminder can point at the real
+      // project (child-project detection) instead of a directory-basename guess
+      let intent = null
+      try {
+        intent = await readProjectIntent(cwd)
+      } catch {
+        intent = null // the tool itself reports no-project / no-metadata
+      }
+      return { ...decision, messages: [...messages, buildAutoReminder(cwd, intent)] }
     } catch (e) {
       log('skipped:', e?.message ?? String(e))
       return decision

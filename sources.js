@@ -55,9 +55,15 @@ function pickLatestIndex(meta) {
 
 /**
  * Load the DSH plugin catalog, from the on-disk cache when it is fresh.
- * Returns { plugins, version, cached, fetched } and never throws: an
+ * Returns { plugins, version, cached, fetched, stale? } and never throws: an
  * unreachable catalog degrades to an empty list so the caller falls back to
  * GitHub instead of failing the whole search.
+ *
+ * m11046: a stale cache is served IMMEDIATELY while the refresh runs in the
+ * background (stale-while-revalidate). The cold download measures ~40s here,
+ * which used to blow the agent tool's 30s budget on every TTL expiry — the
+ * refresh was killed before it could write the cache, so the next call timed
+ * out too, forever. Only a MISSING cache still downloads synchronously.
  */
 export async function loadCatalog({ home = homedir(), ttlMs = CATALOG_TTL_MS, fetchImpl, extractImpl, now = () => Date.now() } = {}) {
   const file = catalogCachePath(home)
@@ -65,18 +71,30 @@ export async function loadCatalog({ home = homedir(), ttlMs = CATALOG_TTL_MS, fe
   if (cached && now() - cached.at < ttlMs) {
     return { plugins: cached.plugins, version: cached.version, cached: true, fetched: false }
   }
+  if (cached) {
+    refreshCatalog({ file, fetchImpl, extractImpl }).catch(() => {})
+    return { plugins: cached.plugins, version: cached.version, cached: true, fetched: false, stale: true }
+  }
   try {
-    const meta = await (fetchImpl ?? defaultMetaFetch)(CATALOG_URL)
-    const tarball = pickLatestIndex(meta)
-    if (!tarball) throw new Error('no tarball')
-    const plugins = await (extractImpl ?? defaultExtract)(tarball)
-    if (!Array.isArray(plugins) || plugins.length === 0) throw new Error('empty catalog')
-    writeCache(file, plugins, meta?.version ?? null)
-    return { plugins, version: meta?.version ?? null, cached: false, fetched: true }
+    const fresh = await refreshCatalog({ file, fetchImpl, extractImpl })
+    return { plugins: fresh.plugins, version: fresh.version, cached: false, fetched: true }
   } catch (e) {
-    if (cached) return { plugins: cached.plugins, version: cached.version, cached: true, fetched: false, stale: true, error: e?.message ?? String(e) }
     return { plugins: [], version: null, cached: false, fetched: false, error: e?.message ?? String(e) }
   }
+}
+
+/**
+ * Fetch + extract + cache the catalog. Awaited on a cold start, fired and
+ * forgotten for the stale-while-revalidate background refresh (m11046).
+ */
+async function refreshCatalog({ file, fetchImpl, extractImpl }) {
+  const meta = await (fetchImpl ?? defaultMetaFetch)(CATALOG_URL)
+  const tarball = pickLatestIndex(meta)
+  if (!tarball) throw new Error('no tarball')
+  const plugins = await (extractImpl ?? defaultExtract)(tarball)
+  if (!Array.isArray(plugins) || plugins.length === 0) throw new Error('empty catalog')
+  writeCache(file, plugins, meta?.version ?? null)
+  return { plugins, version: meta?.version ?? null }
 }
 
 async function defaultMetaFetch(url) {
@@ -85,22 +103,33 @@ async function defaultMetaFetch(url) {
   return r.json()
 }
 
-// Tarball → index.json. Uses tar.exe on Windows / tar elsewhere (both ship with
-// the OS in practice) rather than pulling a tar dependency into the plugin.
+// Tarball → index.json. Shells out rather than pulling a tar dependency into
+// the plugin. Windows ships curl.exe/tar.exe, everywhere else it is curl/tar
+// (m11046: the names used to be hardcoded to the .exe pair, which silently
+// killed the catalog source — and the category routing — on macOS/Linux).
+export function binNames(platform = process.platform) {
+  return platform === 'win32'
+    ? { curl: 'curl.exe', tar: 'tar.exe' }
+    : { curl: 'curl', tar: 'tar' }
+}
+
 async function defaultExtract(tarball) {
   const { execFile } = await import('node:child_process')
   const { mkdtemp, rm, readFile } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
+  const bins = binNames()
   const dir = await mkdtemp(join(tmpdir(), 'dsh-find-catalog-'))
   try {
     const tgz = join(dir, 'catalog.tgz')
     await new Promise((resolve, reject) => {
-      execFile('curl.exe', ['-sL', '--max-time', '180', '-o', tgz, tarball], (err) => (err ? reject(err) : resolve()))
+      // 90s keeps a full cold start (20s metadata + download + extract)
+      // inside the agent tool's 120s budget (m11046)
+      execFile(bins.curl, ['-sL', '--max-time', '90', '-o', tgz, tarball], (err) => (err ? reject(err) : resolve()))
     })
     const size = statSync(tgz).size
     if (size > CATALOG_MAX_BYTES) throw new Error('catalog tarball too large')
     await new Promise((resolve, reject) => {
-      execFile('tar.exe', ['-xzf', tgz, '-C', dir], (err) => (err ? reject(err) : resolve()))
+      execFile(bins.tar, ['-xzf', tgz, '-C', dir], (err) => (err ? reject(err) : resolve()))
     })
     const idx = join(dir, 'package', 'index.json')
     if (!existsSync(idx)) throw new Error('index.json missing')
