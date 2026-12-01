@@ -25,13 +25,20 @@ repositories on GitHub in one click.
 
 Or just tell DSH: *"install the dsh-find-project plugin from https://github.com/Fansal/dsh-find-project, then restart"* (experimental — fall back to the manual steps below if the model can't complete it).
 
-1. Register the plugin in your DSH profile's `package.json`
-   (e.g. `C:\Users\<you>\.dsh\profiles\desktop\package.json`):
+1. Install it — from npm (simplest) or by pointing at a local checkout:
+
+   ```bat
+   cd C:\Users\<you>\.dsh\profiles\desktop
+   npm install dsh-find-project
+   ```
+
+   For a local checkout, register `"dsh-find-project": "file:D:/path/to/dsh-find-project"`
+   under `dependencies` instead. Either way add the package to `dsh.profile.bundles`:
 
    ```jsonc
    {
      "dependencies": {
-       "dsh-find-project": "file:D:/path/to/dsh-find-project"
+       "dsh-find-project": "^0.3.0"
      },
      "dsh": {
        "profile": {
@@ -111,7 +118,20 @@ Config file: `~/.dsh/dsh-find.config.json` (edited from the settings page):
 
 模型会去执行 `dsh plugin --profile <你的 profile> add https://github.com/Fansal/dsh-find-project`。安装话术未必一次成功（模型可能追问 profile 名，或先去插件市场里搜）——不行就退回下面的手动方式。
 
-### 方式一：本地目录（开发/自用）
+### 方式一：npm（推荐）
+
+已在 npm 发布，直接装：
+
+```bat
+cd C:\Users\<you>\.dsh\profiles\desktop
+npm install dsh-find-project
+```
+
+或者一步到位：`dsh plugin --profile desktop add dsh-find-project`。
+
+装完把 `"dsh-find-project"` 加进 profile `package.json` 的 `dsh.profile.bundles` 数组，重启 DSH。
+
+### 方式二：本地目录（开发/自用）
 
 把本仓库放到任意位置，然后在 DSH profile 的 `package.json`
 （如 `C:\Users\<you>\.dsh\profiles\desktop\package.json`）注册：
@@ -131,7 +151,7 @@ Config file: `~/.dsh/dsh-find.config.json` (edited from the settings page):
 
 然后在 profile 目录里执行 `npm install`，再重启 DSH。
 
-### 方式二：从 git 仓库安装
+### 方式三：从 git 仓库安装
 
 ```bat
 cd C:\Users\<you>\.dsh\profiles\desktop

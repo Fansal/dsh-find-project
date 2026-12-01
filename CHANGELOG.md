@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-01
+
+### Fixed
+
+- **The published tarball shipped a dev config** (m10801): `files: ["*.js"]` also matched
+  `eslint.config.js`. It is excluded now, so the package carries the runtime modules only
+  (21 files instead of 22).
+- The install steps in the README now lead with the npm package published in 0.3.0.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
@@ -38,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wins; the tool description and auto-trigger reminder were updated accordingly.
 - **One-sentence install** (m09636): the README now leads with an experimental "just ask DSH"
   install line in addition to the manual profile steps.
+- **Published to npm** as `dsh-find-project` — `npm install dsh-find-project` (or
+  `dsh plugin --profile <profile> add dsh-find-project`) now works, so installing no longer
+  requires a local checkout or a git URL. The published tarball ships the runtime modules only
+  (`eslint.config.js` is excluded from `files`).
 
 ### Fixed
 
