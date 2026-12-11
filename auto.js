@@ -20,6 +20,22 @@ import { readProjectIntent } from './intent.js'
 
 export const AUTO_SOURCE = 'dsh-find-project'
 
+// m11655: a session budget. The reminder fires at most AUTO_BUDGET_PER_SESSION
+// times per conversation — past that, a long session would re-nudge on every
+// turn and burn GitHub quota on a project the user has already looked at. The
+// counter is keyed by the session object (a WeakMap: session objects live as
+// long as the conversation, so the entry dies with it and nothing leaks).
+export const AUTO_BUDGET_PER_SESSION = 2
+const sessionBudgets = new WeakMap()
+
+function budgetExhausted(session) {
+  if (!session || typeof session !== 'object') return false
+  const used = sessionBudgets.get(session) ?? 0
+  if (used >= AUTO_BUDGET_PER_SESSION) return true
+  sessionBudgets.set(session, used + 1)
+  return false
+}
+
 /** Build the reminder message. Plain object: same shape the host plugins use.
  *  m11047: `intent` (from readProjectIntent) lets the reminder point at the
  *  real project when the session cwd is not one — a bare directory name used
@@ -41,6 +57,9 @@ export function buildAutoReminder(cwd, intent = null) {
     lines.push('注意：当前目录没有识别到项目标记（package.json / git remote）——若要分析的项目在别的目录，path 请传那个目录。')
   }
   lines.push('（可选：keywords 传你认为更精准的检索词；evidence 在配置了 GitHub token 时默认开启、匿名时默认关闭，开启会附带候选的 README 摘要与高频 issue。）')
+  lines.push('（关键词含中文时，GitHub 对中文短语的召回较弱：优先补一到两个英文术语，例如「终端复用」→ terminal multiplexer。）')
+  lines.push('')
+  lines.push('先打招呼再动手：调用前用一句话告诉用户你打算去找同类项目（例如「我先搜一下同类项目再回答」），让用户能当场叫停或补充方向。')
   lines.push('')
   lines.push('拿到结果后：')
   lines.push('- 本轮问题与「项目定位 / 功能 / 改进方向」相关 → 按工具输出末尾【请据此输出】的四节模板（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议）给出对比报告；')
@@ -90,6 +109,12 @@ export function registerAutoTrigger(ctx, { loadConfig, isReady = () => true } = 
       if (config?.agentTool?.enabled !== true) return decision
       const messages = Array.isArray(decision.messages) ? decision.messages : []
       if (messages.some((m) => typeof m?.id === 'string' && m.id.startsWith('dsh-find-auto-'))) {
+        return decision
+      }
+      // m11655: the per-session budget is checked LAST, right before injecting,
+      // so the counters only advance for reminders that actually get injected.
+      if (budgetExhausted(session)) {
+        log('session budget spent, reminder skipped')
         return decision
       }
       // m11047: read the intent once so the reminder can point at the real

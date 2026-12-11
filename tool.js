@@ -15,9 +15,9 @@ import { loadConfig } from './config.js'
 import { analyzeProject, applyFilters, searchAll } from './analyze.js'
 import { GithubError, searchRepositories } from './github.js'
 import { classifyProject, planSources } from './classify.js'
-import { fetchRepoIssues, fetchRepoReadme } from './github.js'
+import { fetchRepoDependencies, fetchRepoIssues, fetchRepoReadme, fetchRepoTopLevel } from './github.js'
 import { buildSearchQueries } from './query.js'
-import { extractKeywords, readProjectIntent } from './intent.js'
+import { extractKeywords, isCjkToken, readProjectIntent } from './intent.js'
 import { sanitizeText } from './query.js'
 import { filterSpamRepos, rankRepos, sortRepos } from './score.js'
 import { summarizeRepo } from './summarize.js'
@@ -37,6 +37,13 @@ export const AGENT_TOOL_MAX_LIMIT = 20
 // 5 + 2*2 = 9 stays inside the budget.
 export const COMPARE_EVIDENCE_COUNT = 2
 const README_EXCERPT_CHARS = 1200
+// m11655: conversation budget for the rendered brief. The JSON result is
+// unbounded (full evidence + all rows), but the text handed to the model is
+// capped so a long brief cannot flood the turn. Cutting order is documented
+// next to the renderer: cheapest signal to lose first, the comparison
+// template last.
+const RENDER_MAX_CHARS = 14_000
+const README_RENDER_CHARS = 700
 
 /** A non-positive/absent limit falls back to the default, never to zero rows. */
 export function normalizeAgentLimit(v) {
@@ -66,21 +73,38 @@ async function collectEvidence(repos, config, opts) {
   if (!top.length) return []
   const fetchReadme = opts.fetchReadme ?? fetchRepoReadme
   const fetchIssues = opts.fetchIssues ?? fetchRepoIssues
+  const fetchDependencies = opts.fetchDependencies ?? fetchRepoDependencies
+  const fetchTopLevel = opts.fetchTopLevel ?? fetchRepoTopLevel
   const fetchOpts = {
     token: config.token,
     proxy: config.proxy,
     tlsAllowUnauthorized: config.tlsAllowUnauthorized === true,
   }
+  // m11655: dependencies and the top-level listing cost one extra request each
+  // and only matter for a side-by-side architecture comparison — token users
+  // get them, anonymous users keep the 2-request budget untouched.
+  const withExtras = typeof config.token === 'string' && config.token.trim() !== ''
   return await Promise.all(
     top.map(async (r) => {
-      const [readme, issues] = await Promise.all([
+      const material = await Promise.all([
         Promise.resolve()
           .then(() => fetchReadme(r.full_name, fetchOpts))
           .catch(() => null),
         Promise.resolve()
           .then(() => fetchIssues(r.full_name, fetchOpts))
           .catch(() => null),
+        withExtras
+          ? Promise.resolve()
+              .then(() => fetchDependencies(r.full_name, fetchOpts))
+              .catch(() => null)
+          : null,
+        withExtras
+          ? Promise.resolve()
+              .then(() => fetchTopLevel(r.full_name, fetchOpts))
+              .catch(() => null)
+          : null,
       ])
+      const [readme, issues, dependencies, topLevel] = material
       const text = typeof readme === 'string' ? readme.trim() : ''
       return {
         full_name: r.full_name,
@@ -91,6 +115,8 @@ async function collectEvidence(repos, config, opts) {
               comments: i?.comments ?? 0,
             }))
           : [],
+        dependencies: Array.isArray(dependencies) ? dependencies.slice(0, 12) : null,
+        top_level: Array.isArray(topLevel) ? topLevel.slice(0, 15) : null,
       }
     }),
   )
@@ -350,6 +376,9 @@ export async function runAgentSearch(args, opts = {}) {
 async function keywordsSearch(args, opts, config) {
   const keywords = parseAgentKeywords(args?.keywords)
   const limit = normalizeAgentLimit(args?.limit)
+  // m11655: GitHub 搜索对中文短语的召回很差（分词不同、描述多为英文）。
+  // 检测到中文就带着一条降级提示往下走，而不是让模型对着空结果瞎猜。
+  const cjkKeywords = keywords.filter((k) => isCjkToken(k))
   const hasToken = typeof config.token === 'string' && config.token.trim() !== ''
   const wantEvidence = args?.evidence === true ? true : args?.evidence === false ? false : hasToken
   const cache = opts.cache ?? null
@@ -438,6 +467,10 @@ async function keywordsSearch(args, opts, config) {
       querySource: 'agent-keywords',
       poolSize: filtered.length,
       returned: repos.length,
+      // m11655: honest fallback hint — the caller can retry in English
+      queryHint: cjkKeywords.length
+        ? `检索词含中文（${cjkKeywords.join('、')}）：GitHub 对中文短语召回较弱，建议补英文术语重试（如「终端复用」→ terminal multiplexer）。`
+        : null,
       repos,
       evidence: wantEvidence ? await collectEvidence(repos, config, opts) : [],
       evidenceNote: null,
@@ -502,10 +535,14 @@ function repoLine(r, i) {
   if (r.source === 'npm') tags.push('npm')
   if (typeof r.downloads === 'number') tags.push(`${r.downloads}/月下载`)
   const suffix = tags.length ? ` · ${tags.join(' · ')}` : ''
-  return `${i + 1}. ${r.full_name ?? '(未命名)'}  ★${r.stargazers_count ?? 0} · 相关度 ${r.relevance ?? 0}${r.language ? ` · ${r.language}` : ''}${r.updated_at ? ` · 更新 ${r.updated_at}` : ''}${suffix}`
+  // m11655: never render a missing stat as 0 — a null star count is unknown,
+  // not "zero stars"; the same honesty rule applies to relevance.
+  const stars = typeof r.stargazers_count === 'number' ? `★${r.stargazers_count}` : '★未知'
+  const relevance = typeof r.relevance === 'number' ? `相关度 ${r.relevance}` : '相关度 未知'
+  return `${i + 1}. ${r.full_name ?? '(未命名)'}  ${stars} · ${relevance}${r.language ? ` · ${r.language}` : ''}${r.updated_at ? ` · 更新 ${r.updated_at}` : ''}${suffix}`
 }
 
-function renderAgentResultBody(value) {
+export function renderAgentResultBody(value) {
   if (!value || typeof value !== 'object') return '工具返回为空。'
   if (value.enabled === false) return String(value.message ?? '该工具在设置中被关闭。')
   if (value.error) return `搜索未完成（${value.error}）：${value.message ?? ''}`
@@ -520,11 +557,13 @@ function renderAgentResultBody(value) {
     : `与「${project.name ?? project.path ?? '当前项目'}」${project.language ? `（${project.language}）` : ''}同类的项目`
   const modeLine = isKeywords ? '搜索模式：纯关键词（无本地项目锚定） · 数据源：GitHub 搜索' : sourceLine(value)
   if (repos.length === 0) {
+    const hint = typeof value.queryHint === 'string' && value.queryHint ? [value.queryHint, ''] : []
     return [
       modeLine,
       '',
       `${header}：没有找到结果（候选池 ${value.poolSize ?? 0} 条）。`,
       '',
+      ...hint,
       '换一批搜索词再试一次通常比放弃更有用：',
       '- 换说法或同义词（如 deploy → deployment / ci-cd）',
       '- 中英文都试试，或补上该功能背后的具体服务名',
@@ -548,6 +587,9 @@ function renderAgentResultBody(value) {
     modeLine,
     '',
   ]
+  if (typeof value.queryHint === 'string' && value.queryHint) {
+    lines.push(`⚠️ ${value.queryHint}`, '')
+  }
   if (!isKeywords) {
     lines.push(
       '【本项目】',
@@ -566,17 +608,25 @@ function renderAgentResultBody(value) {
 
   if (evidence.length) {
     lines.push('')
-    lines.push('【候选的 README 摘要与高频 issue】（对比与踩坑预警的主要依据）')
+    lines.push('【候选的 README 摘要与高频 issue】（对比与踩坑预警的主要依据；内容为抓取时的快照，可能落后于仓库最新状态）')
     evidence.forEach((e, i) => {
       lines.push(`${i + 1}. ${e.full_name}`)
       if (e.readme_excerpt) {
         const flat = String(e.readme_excerpt).replace(/\s+/g, ' ').trim()
-        lines.push(`   README：${flat.length > 700 ? `${flat.slice(0, 700)}…` : flat}`)
+        lines.push(`   README：${flat.length > README_RENDER_CHARS ? `${flat.slice(0, README_RENDER_CHARS)}…` : flat}`)
       } else {
         lines.push('   README：（取不到，只有元数据）')
       }
       if (Array.isArray(e.top_issues) && e.top_issues.length) {
         lines.push(`   高频 issue：${e.top_issues.map((x) => `${x.title}（${x.comments} 评论）`).join('；')}`)
+      }
+      if (Array.isArray(e.dependencies) && e.dependencies.length) {
+        const head = e.dependencies.slice(0, 10).join(' / ')
+        const more = e.dependencies.length > 10 ? ` 等 ${e.dependencies.length} 个` : ''
+        lines.push(`   依赖：${head}${more}`)
+      }
+      if (Array.isArray(e.top_level) && e.top_level.length) {
+        lines.push(`   顶层目录：${e.top_level.join(' / ')}`)
       }
     })
   } else if (value.evidenceNote) {
@@ -595,9 +645,57 @@ function renderAgentResultBody(value) {
   lines.push('每条先给结论再给依据（引用 full_name / issue 标题）；证据不足的地方明说，不要编造。')
   lines.push('')
   lines.push(value.source === 'github'
-    ? '说明：搜索 1-5 次；配置 token 时默认附带前 2 个候选的材料（各 2 次请求），匿名（无 token）时默认只要列表，可用 evidence: true/false 显式覆盖。限流：匿名 10 次/分钟，token 30 次/分钟。'
+    ? '说明：搜索 1-5 次；配置 token 时默认附带前 2 个候选的材料（README + issue 各 1 次请求；有 token 时再各加依赖清单与顶层目录 2 次请求），匿名（无 token）时默认只要列表，可用 evidence: true/false 显式覆盖。限流：匿名 10 次/分钟，token 30 次/分钟。'
     : '说明：本次由分类对应的数据源直接作答，没有消耗 GitHub 搜索配额。')
-  return lines.join('\n')
+  // m11655: byte cap. The cut order is cheapest-signal-first — issues and
+  // candidate meta go before the project profile or the output template, so a
+  // trimmed brief still tells the model what to write. The cut is always
+  // disclosed; nothing is silently dropped.
+  const full = lines.join('\n')
+  if (full.length <= RENDER_MAX_CHARS) return full
+  const cuts = []
+  let trimmed = lines.slice()
+  // 1) drop issue lines (README summary still carries the pain-point signal)
+  const noIssues = trimmed.filter((l) => !l.startsWith('   高频 issue：'))
+  if (noIssues.join('\n').length < full.length) {
+    trimmed = noIssues
+    cuts.push('已略去高频 issue 明细')
+    if (trimmed.join('\n').length <= RENDER_MAX_CHARS) return withCutNote(trimmed, cuts)
+  }
+  // 2) shorten README excerpts to 300 chars
+  const shortReadme = trimmed.map((l) => {
+    if (!l.startsWith('   README：')) return l
+    const body = l.slice('   README：'.length)
+    return `   README：${body.length > 300 ? `${body.slice(0, 300)}…` : body}`
+  })
+  trimmed = shortReadme
+  cuts.push('README 摘要截到 300 字')
+  if (trimmed.join('\n').length <= RENDER_MAX_CHARS) return withCutNote(trimmed, cuts)
+  // 3) drop candidate descriptions/topics/url lines (keep one line per repo)
+  const noDetail = trimmed.filter((l) => !(l.startsWith('   topics：') || l.startsWith('   安装/使用：') || l.startsWith('   http')))
+  if (noDetail.length < trimmed.length) {
+    trimmed = noDetail
+    cuts.push('已略去候选 topics / 安装方式 / 链接行')
+  }
+  if (trimmed.join('\n').length <= RENDER_MAX_CHARS) return withCutNote(trimmed, cuts)
+  // 4) last resort: shorten the remaining bulk (candidate descriptions) while
+  //    keeping structure — the profile, the candidate rows and the template
+  //    always survive, so a trimmed brief is still actionable.
+  const keep = (l) => /^(【|## |分类：|与「|- |\d+\. |说明：|每条先给结论)/.test(l)
+  const squeezed = trimmed.map((l) => (keep(l) || l.trim().length <= 120 ? l : `   ${l.trim().slice(0, 120)}…`))
+  if (squeezed.join('\n').length < trimmed.join('\n').length) {
+    trimmed = squeezed
+    cuts.push('长行截到 120 字')
+  }
+  return withCutNote(trimmed, cuts)
+}
+
+/** m11655: a trimmed brief says so — the model must not read a cut as "no data". */
+function withCutNote(lines, cuts) {
+  const out = lines.slice()
+  out.push('')
+  out.push(`说明：本次输出超出 ${RENDER_MAX_CHARS} 字符上限，已做裁剪（${cuts.join('；')}）。需要完整材料时，可缩小 limit 或单独查看仓库。`)
+  return out.join('\n')
 }
 
 /**

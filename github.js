@@ -228,3 +228,39 @@ export async function fetchRepoIssues(fullName, opts = {}) {
       html_url: i.html_url ?? '',
     }))
 }
+
+/**
+ * m11655: fetch a repo's production dependencies from its raw package.json —
+ * one request that lets the comparison see the stack behind each candidate
+ * without pulling the whole manifest. Names only (no versions): the point is
+ * "do we overlap", not a version matrix.
+ */
+export async function fetchRepoDependencies(fullName, opts = {}) {
+  const res = await ghGet(`https://api.github.com/repos/${repoPath(fullName)}/contents/package.json`, opts, 'application/vnd.github.raw')
+  let parsed
+  try {
+    parsed = JSON.parse(await res.text())
+  } catch {
+    return []
+  }
+  if (!parsed || typeof parsed !== 'object') return []
+  const deps = parsed.dependencies
+  if (!deps || typeof deps !== 'object') return []
+  return Object.keys(deps).filter((k) => typeof k === 'string' && k.length > 0)
+}
+
+/**
+ * m11655: fetch a repo's top-level listing — the first contents page is enough
+ * to read the project's shape (src/, docs/, tests/…). Directories sort first so
+ * the structure reads before loose files at the root.
+ */
+export async function fetchRepoTopLevel(fullName, opts = {}) {
+  const res = await ghGet(`https://api.github.com/repos/${repoPath(fullName)}/contents/`, opts)
+  const data = await res.json()
+  const items = Array.isArray(data) ? data : []
+  return items
+    .filter((e) => e && typeof e === 'object' && typeof e.name === 'string')
+    .sort((a, b) => (a.type === 'dir' ? -1 : 1) - (b.type === 'dir' ? -1 : 1) || a.name.localeCompare(b.name))
+    .slice(0, 15)
+    .map((e) => e.name)
+}

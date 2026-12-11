@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
+### Added
+
+- **README-body recall** (m11655): the broad fallback query now carries
+  `in:name,description,readme`, so projects that only describe themselves in
+  their README are no longer invisible. Measured on the live API:
+  `local-first+notes+in:readme` returns 156,709 hits against 5,270 without the
+  qualifier — the README coverage was never missing, only unused. The
+  qualifier is folded into the existing fallback query instead of adding a
+  sixth one, so the anonymous 5-search budget is unchanged.
+- **Material增量 for the leading candidates** (m11655): with a GitHub token,
+  evidence now also carries each candidate's production dependency list
+  (names only) and its top-level directory listing, rendered as `依赖：…` /
+  `顶层目录：…`. Two extra requests per candidate, token tier only.
+- **`npm run check:peers`** (m11655): validates `engines.dsh` and the
+  `@deepseek-ai/dsh-tools` peer range against the DSH actually installed
+  (`--dsh <version>`, the host app layout, or a `dsh` on PATH), and warns
+  when the running host is below the declared floor. Wired into
+  `prepublishOnly`.
+- **`.github/workflows/publish.yml`** (m11655): pushing a `v*` tag runs the
+  full suite, verifies the tag matches `package.json`, and publishes to npm
+  with provenance.
+
+### Changed
+
+- **The per-turn reminder has a session budget** (m11655): at most two
+  reminders per conversation (a WeakMap keyed by the session, so nothing
+  leaks). It also tells the agent to say one sentence to the user before
+  calling the tool — the user can stop a search that is irrelevant.
+- **Statistics are rendered honestly** (m11655): a missing star count or
+  relevance now reads `★未知` / `相关度 未知` instead of a misleading `0`,
+  and the evidence block states that its contents are a snapshot.
+
+### Fixed
+
+- **The tool output is byte-capped** (m11655): a long brief used to be
+  unbounded and could flood the turn. It is now capped at 14k characters with
+  a documented, cheapest-signal-first cut order (issue detail → README excerpt
+  length → candidate meta → long lines), and every cut is disclosed in the
+  output — a trimmed brief never reads as "no data".
+- **Chinese keywords warn instead of failing silently** (m11655): keyword mode
+  detects CJK terms and returns a `queryHint` telling the caller GitHub's
+  recall for Chinese phrases is weak, with the English-term suggestion, both
+  on results and on empty results.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

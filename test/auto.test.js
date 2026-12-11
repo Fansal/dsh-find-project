@@ -164,3 +164,50 @@ test('missing next() result does not throw', async () => {
 test('registerAutoTrigger tolerates a ctx without on()', () => {
   assert.doesNotThrow(() => registerAutoTrigger({}, { loadConfig: async () => ({}) }))
 })
+
+// ---- m11655: session budget + greeting ----
+
+test('buildAutoReminder asks the agent to greet the user before calling (m11655)', () => {
+  const text = buildAutoReminder(CWD).content[0].text
+  assert.match(text, /打招呼/)
+})
+
+test('the reminder warns that Chinese keywords recall poorly (m11655)', () => {
+  const text = buildAutoReminder(CWD).content[0].text
+  assert.match(text, /中文/)
+})
+
+test('at most AUTO_BUDGET_PER_SESSION reminders per session (m11655)', async () => {
+  const { run } = harness()
+  // one stable session object across turns = one conversation
+  const session = { header: { cwd: CWD } }
+  const turn = (n) => payload({ turn: n, agent: { session } })
+  const first = await run(turn(1))
+  assert.equal(first.out.messages.length, 1)
+  const second = await run(turn(2))
+  assert.equal(second.out.messages.length, 1)
+  const third = await run(turn(3))
+  assert.deepEqual(third.out.messages, [], 'third turn must stay silent')
+  const fourth = await run(turn(4))
+  assert.deepEqual(fourth.out.messages, [], 'budget stays spent')
+})
+
+test('a fresh session gets its own budget (m11655)', async () => {
+  const { run } = harness()
+  const a = await run(payload({ agent: { session: { header: { cwd: CWD } } } }))
+  const b = await run(payload({ agent: { session: { header: { cwd: CWD } } } }))
+  assert.equal(a.out.messages.length, 1)
+  assert.equal(b.out.messages.length, 1)
+})
+
+test('a skipped turn does not spend the budget (m11655)', async () => {
+  const { run } = harness()
+  const session = { header: { cwd: CWD } }
+  // step 2 is skipped before the budget check — the counter must not advance
+  const skipped = await run(payload({ turn: 1, step: 2, agent: { session } }))
+  assert.deepEqual(skipped.out.messages, [])
+  const first = await run(payload({ turn: 2, step: 1, agent: { session } }))
+  assert.equal(first.out.messages.length, 1)
+  const second = await run(payload({ turn: 3, step: 1, agent: { session } }))
+  assert.equal(second.out.messages.length, 1)
+})

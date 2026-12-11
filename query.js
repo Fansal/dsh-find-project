@@ -91,9 +91,12 @@ export function buildSearchQueries(intent, { keywords } = {}) {
 
   // ④ 宽查询兜底（m06420-2）：只留最显著的两个词、去掉 language 限定——
   // 同类项目常写在别的语言里，前几条全 0 命中时这是最后的召回网。
+  // m11655: 合并进 in:readme——README 正文是搜索引擎真正覆盖到的信号
+  // （实测 local-first+notes+in:readme 命中 15 万+，不加限定只有 5 千），
+  // 一条 query 同时覆盖「名字/描述」与「README 正文」，不再多占名额。
   if (kws.length >= 2) push(`${kws.slice(0, 2).join(' ')} in:name,description,readme`)
 
-  // ⑤ 依赖共现：信号弱，排在最后，超出上限时优先被丢掉
+  // ⑤ 依赖共现：信号最弱，排在最后，超出上限时优先被丢掉
   if (intent.deps?.length) {
     const cleaned = intent.deps.slice(0, 2).map(cleanDep).filter(Boolean)
     if (cleaned.length) push(`${cleaned.join(' ')} in:readme`)

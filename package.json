@@ -1,6 +1,6 @@
 {
   "name": "dsh-find-project",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "DSH plugin: identify the current project and find similar GitHub repositories.",
   "type": "module",
   "license": "MIT",
@@ -40,7 +40,9 @@
   "scripts": {
     "test": "node --test",
     "test:e2e": "node scripts/e2e-manual.mjs",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "check:peers": "node scripts/check-peers.mjs",
+    "prepublishOnly": "npm run lint && npm test && node scripts/check-peers.mjs"
   },
   "dependencies": {
     "undici": "^7.0.0"
