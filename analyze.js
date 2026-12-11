@@ -31,7 +31,9 @@ function isEmpty(v) {
 
 // Result-quality filters (config.filters): minStars floor, fork exclusion and
 // an optional case-insensitive language whitelist. No filters = no-op.
-function applyFilters(repos, filters) {
+// Exported for tool.js keywords mode (m11209): the keyword search honours the
+// same config.filters (minStars / forks / archived / language whitelist).
+export function applyFilters(repos, filters) {
   if (!filters || typeof filters !== 'object') return repos
   const minStars = typeof filters.minStars === 'number' && filters.minStars > 0 ? filters.minStars : 0
   const excludeForks = filters.excludeForks === true
@@ -54,7 +56,9 @@ function applyFilters(repos, filters) {
 // every query fails (e.g. bad proxy / no network -> GithubError(0)), an empty
 // result would mislead the panel into "没找到相似项目" — surface it as the
 // last error instead so callers can show a network hint (review major).
-async function searchAll(deps, queries, searchOpts) {
+// Exported for tool.js keywords mode (m11209): the agent keyword search runs
+// the same query loop and result-quality filters as analyzeProject.
+export async function searchAll(deps, queries, searchOpts) {
   const out = []
   let lastError = null
   let failures = 0

@@ -1,6 +1,6 @@
 {
   "name": "dsh-find-project",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "DSH plugin: identify the current project and find similar GitHub repositories.",
   "type": "module",
   "license": "MIT",

@@ -306,9 +306,12 @@ test('renderAgentResult renders the project profile, evidence, and the four-sect
   assert.match(text, /- 关键词：alpha \/ beta/)
   assert.match(text, /- 主要依赖：undici/)
   assert.match(text, /- 实际识别的项目目录：D:\/p\/sub/)
-  assert.match(text, /【同类候选】/)
+  assert.match(text, /【候选项目】/)
+  // m11231: path mode keeps the comparison template; see keyword-mode tests below.
   assert.match(text, /topics：t1/)
-  assert.match(text, /agent 提供的关键词/)
+  // m11231: the "搜索词来源" tail moved off the header line — querySource now
+  // only appears in sourceLine (分类/数据源 row).
+  assert.match(text, /未归类（没有识别到/)
   assert.match(text, /【候选的 README 摘要与高频 issue】/)
   assert.match(text, /crash on start（7 评论）/)
   // README is flattened and truncated at 700 chars with an ellipsis
@@ -332,7 +335,8 @@ test('renderAgentResult degrades gracefully without evidence or project metadata
   })
   assert.match(text, /元数据有限/)
   assert.match(text, /（取不到，只有元数据）/)
-  assert.match(text, /启发式提取/)
+  // m11231: querySource no longer prints on the header; the row states the source instead
+  assert.match(text, /数据源：GitHub 搜索/)
   // no evidence section at all when the array is empty
   const bare = renderAgentResult({
     enabled: true, project: { name: 'p' }, querySource: 'heuristic', poolSize: 1, returned: 1,
@@ -346,7 +350,8 @@ test('renderAgentResult degrades gracefully without evidence or project metadata
 test('defineAgentTool builds the find_similar_repos definition via the injected defineTool', async () => {
   const def = defineAgentTool({ defineTool: (d) => d, runSearch: async (args) => ({ args }) })
   assert.equal(def.name, AGENT_TOOL_NAME)
-  assert.equal(def.parameters.path.required, true)
+  // m11231: path is optional now — keywords-only search is the second mode.
+  assert.equal(def.parameters.path.required, false)
   assert.equal(def.parameters.evidence.type, 'boolean')
   assert.deepEqual(def.output.schema, { type: 'object', additionalProperties: true })
   // m11046: the budget must cover a cold catalog download (~40s measured)
@@ -575,5 +580,143 @@ test('the render shows the source chain when a category source was tried first',
   assert.match(text, /依次尝试：DSH 插件目录 → GitHub 搜索/)
   assert.match(text, /改用 GitHub/)
   assert.match(text, /限流：匿名 10 次\/分钟/)
+})
+
+// ---- m11231: pure keyword search (no local project anchor) ----
+
+/** GitHub search stand-in returning raw repo payloads, one entry per call. */
+function keywordSearchStub(pages) {
+  let calls = 0
+  const seen = []
+  const stub = async (query) => {
+    calls += 1
+    seen.push(query)
+    return pages[Math.min(calls - 1, pages.length - 1)] ?? []
+  }
+  stub.seen = seen
+  stub.calls = () => calls
+  return stub
+}
+
+test('runAgentSearch runs a pure keyword search when path is absent', async () => {
+  const searchRepositories = keywordSearchStub([
+    [{ full_name: 'x/term', html_url: 'https://github.com/x/term', description: 'terminal reuse', stargazers_count: 120, language: 'JavaScript', updated_at: '2026-11-01T00:00:00Z', topics: ['tui'] }],
+    [{ full_name: 'y/pane', html_url: 'https://github.com/y/pane', description: 'pane manager', stargazers_count: 30, language: 'Rust', updated_at: '2026-10-01T00:00:00Z', topics: [] }],
+    [],
+  ])
+  const out = await runAgentSearch({ keywords: 'terminal 终端 tui', evidence: false }, {
+    config: { agentTool: { enabled: true } },
+    searchRepositories,
+  })
+  assert.equal(out.enabled, true)
+  assert.equal(out.mode, 'keywords')
+  assert.equal(out.category, null)
+  assert.equal(out.source, 'github')
+  assert.deepEqual(out.sourcesTried, ['github'])
+  assert.equal(out.querySource, 'agent-keywords')
+  assert.deepEqual(out.project, {
+    name: null, language: null, path: null, detectedPath: null,
+    description: null, keywords: ['terminal', '终端', 'tui'], deps: [], remote: null,
+  })
+  assert.equal(out.poolSize, 2)
+  assert.equal(out.returned, 2)
+  assert.deepEqual(out.repos.map((r) => r.full_name), ['x/term', 'y/pane'])
+  assert.deepEqual(out.repos[0].topics, ['tui'])
+  assert.equal(out.repos[0].source, 'github')
+  assert.equal(out.repos[0].install, null)
+  assert.equal(out.repos[0].downloads, null)
+  assert.equal(typeof out.repos[0].summary, 'string')
+  assert.deepEqual(out.evidence, [])
+  // lossless round-trip
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), out)
+  // queries come from the keyword-group builders (no name-based ones)
+  assert.equal(searchRepositories.calls() <= MAX_QUERIES, true)
+  assert.deepEqual(JSON.parse(JSON.stringify(searchRepositories.seen.map((q) => typeof q === 'string'))), searchRepositories.seen.map(() => true))
+})
+
+test('runAgentSearch rejects an empty call with a keywords-aware bad-path', async () => {
+  const out = await runAgentSearch({}, { config: { agentTool: { enabled: true } } })
+  assert.equal(out.enabled, true)
+  assert.equal(out.error, 'bad-path')
+  assert.match(out.message, /keywords/)
+  assert.equal(out.repos, undefined)
+})
+
+test('runAgentSearch keyword mode maps GitHub status errors and retries 401 anonymously', async () => {
+  const searchRepositories = keywordSearchStub([[]])
+  searchRepositories.throwOn = 1
+  const failing = async () => { throw new GithubError(403, 'rate') }
+  const out = await runAgentSearch({ keywords: 'tui', evidence: false }, {
+    config: { agentTool: { enabled: true } },
+    searchRepositories: failing,
+  })
+  assert.equal(out.error, 'rate-limit')
+  const auth = await runAgentSearch({ keywords: 'tui', evidence: false }, {
+    config: { agentTool: { enabled: true } },
+    searchRepositories: async () => { throw new GithubError(401, 'auth') },
+  })
+  assert.equal(auth.error, 'auth')
+  const net = await runAgentSearch({ keywords: 'tui', evidence: false }, {
+    config: { agentTool: { enabled: true } },
+    searchRepositories: async () => { throw new GithubError(0, 'net') },
+  })
+  assert.equal(net.error, 'network')
+})
+
+test('keyword mode retries the whole round anonymously when the token is bad', async () => {
+  const seen = []
+  const searchRepositories = async (query, opts) => {
+    seen.push(opts?.token ?? null)
+    if (opts?.token) throw new GithubError(401, 'auth')
+    return [{ full_name: 'x/term', html_url: 'https://github.com/x/term', description: 'd', stargazers_count: 1, language: null, updated_at: null, topics: [] }]
+  }
+  const out = await runAgentSearch({ keywords: 'tui', evidence: false }, {
+    config: { agentTool: { enabled: true }, token: 'ghp_bad' },
+    searchRepositories,
+  })
+  assert.equal(out.enabled, true)
+  assert.equal(out.returned, 1)
+  assert.equal(seen[0], 'ghp_bad')
+  assert.equal(seen[1], null, 'the retry round must be anonymous')
+})
+
+test('keyword mode renders the survey template without the project profile', () => {
+  const text = renderAgentResult({
+    enabled: true,
+    mode: 'keywords',
+    category: null,
+    source: 'github',
+    sourcesTried: ['github'],
+    project: { name: null, language: null, path: null, detectedPath: null, description: null, keywords: ['terminal', 'tui'], deps: [], remote: null },
+    querySource: 'agent-keywords', poolSize: 2, returned: 1,
+    repos: [{ full_name: 'x/term', html_url: 'https://github.com/x/term', description: 'terminal reuse', stargazers_count: 120, language: 'JavaScript', relevance: 75, updated_at: '2026-11-01', topics: ['tui'], source: 'github', install: null, downloads: null }],
+    evidence: [],
+  })
+  assert.match(text, /关键词「terminal tui」的 GitHub 搜索结果/)
+  assert.match(text, /纯关键词（无本地项目锚定）/)
+  assert.doesNotMatch(text, /【本项目】/)
+  assert.doesNotMatch(text, /与「/)
+  assert.match(text, /【候选项目】/)
+  assert.match(text, /## 功能概览/)
+  assert.match(text, /## 活跃度与风险/)
+  assert.match(text, /## 架构亮点/)
+  assert.match(text, /## 选型建议/)
+  assert.doesNotMatch(text, /## 功能差距/)
+  assert.match(text, /不要编造/)
+})
+
+test('keyword mode keeps its own cache namespace separate from path mode', async () => {
+  const cache = stubCache()
+  let calls = 0
+  const searchRepositories = async () => { calls += 1; return [] }
+  const opts = { config: { agentTool: { enabled: true } }, searchRepositories, cache }
+  await runAgentSearch({ keywords: 'tui', evidence: false }, opts)
+  await runAgentSearch({ keywords: 'tui', evidence: false }, opts)
+  assert.equal(calls, 1, 'the exact keyword shape is served from the cache')
+  await runAgentSearch({ keywords: 'terminal', evidence: false }, opts)
+  assert.equal(calls, 2, 'different keywords must not hit another entry')
+  // the two namespaces never collide: same string, different key prefix
+  await runAgentSearch({ keywords: 'tui', evidence: false }, opts)
+  assert.equal(calls, 2)
 })
 

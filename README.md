@@ -67,6 +67,10 @@ Or just tell DSH: *"install the dsh-find-project plugin from https://github.com/
   agent can call the tool for any local project directory. The output is a **comparison brief** —
   your project's profile, the ranked candidates, and README + top-issue evidence for the top 2 —
   and the agent turns it into a four-part Chinese report for you: 功能差距 / 踩坑预警 / 架构借鉴 / 改进建议.
+  Without `path` the tool runs a **pure keyword search** (`keywords` required) — use it when the
+  user asks to find projects by topic in conversation with no local project involved ("帮我找几个
+  终端复用类的开源项目"); the brief then switches to a survey template
+  (功能概览 / 活跃度与风险 / 架构亮点 / 选型建议).
   Off by default; the switch takes effect immediately.
 - **Category-routed sources**: before searching, the project is classified as dsh-plugin /
   skill / app / unknown and the category picks where to look — dsh plugins and skills in the
@@ -188,7 +192,7 @@ robocopy "D:\path\to\dsh-find" ^
 - **相关度 0-100**：按当前评分权重归一化（调整权重后重新搜索即更新）。语言分按扩展名/依赖推断，短名（`js`）会自动映射成 GitHub 全名（`JavaScript`）。
 - **中文简介**：摘要由**会话当前使用的模型**自动生成中文简介（无需配置；会话模型不可用时自动回退为仓库原文摘要；点摘要行可展开查看英文原文）。
 - **搜索词怎么来**：先把项目意图（name / keywords / description / language / deps）分词成关键词——同一套分词器也用于打分，所以中文描述能参与匹配；关键词按来源加权（项目名 ×3 > keywords ×2 > 描述 ×1）取前 8 个。因为 GitHub 搜索是 AND 语义，一条 query 塞满关键词必然 0 命中，所以最多发 5 条精度递减的查询：① 项目名 + 4 个描述实词 → ② 仅项目名（工作马）→ ③ 关键词 3 个一组（`in:description,topics`，最多 2 组）→ ④ 前两个关键词的宽查询（去掉 `language:` 限定，接住写在别的语言里的同类）→ ⑤ 依赖共现（`in:readme`，超上限时先丢）。
-- **Agent 工具**：设置页「Agent 工具」开关（或输入框旁的「找项目」快捷开关）打开后，对话里的 agent 可以直接调用 `find_similar_repos` 工具——传 `{ path, keywords?, limit?, evidence? }` 为任意本地项目目录搜同类 GitHub 仓库。**输出不是单纯的列表，而是对比简报**：先给「本项目」画像（描述 / 关键词 / 主要依赖 / 仓库 / 实际识别目录），再列同类候选（星数 / 相关度 / 语言 / 更新 / topics / 链接），并为前 2 个候选各拉一段 README 摘要与高频 issue 作证据；末尾附固定四节模板，agent 据此输出中文报告——**功能差距 / 踩坑预警 / 架构借鉴 / 改进建议**（每条先结论后依据，证据不足要明说）。agent 自带的关键词会替换启发式提取（适合 agent 比插件更懂项目语境的场景）。材料请求（evidence）在配置了 GitHub token 时默认开启（完整调用约 9 次 GitHub 请求），匿名（无 token）时默认只要列表（约 5 次），可用 `evidence: true/false` 显式覆盖；结果上限 20 条（默认 8）；开关默认关闭，打开即时生效、无需重启。**打开后每轮对话开始时会自动提醒 agent 调用一次**（关掉即刻停止），因此不必每次手动说「找同类项目」。
+- **Agent 工具**：设置页「Agent 工具」开关（或输入框旁的「找项目」快捷开关）打开后，对话里的 agent 可以直接调用 `find_similar_repos` 工具——传 `{ path, keywords?, limit?, evidence? }` 为任意本地项目目录搜同类 GitHub 仓库。**输出不是单纯的列表，而是对比简报**：先给「本项目」画像（描述 / 关键词 / 主要依赖 / 仓库 / 实际识别目录），再列同类候选（星数 / 相关度 / 语言 / 更新 / topics / 链接），并为前 2 个候选各拉一段 README 摘要与高频 issue 作证据；末尾附固定四节模板，agent 据此输出中文报告——**功能差距 / 踩坑预警 / 架构借鉴 / 改进建议**（每条先结论后依据，证据不足要明说）。agent 自带的关键词会替换启发式提取（适合 agent 比插件更懂项目语境的场景）。材料请求（evidence）在配置了 GitHub token 时默认开启（完整调用约 9 次 GitHub 请求），匿名（无 token）时默认只要列表（约 5 次），可用 `evidence: true/false` 显式覆盖；结果上限 20 条（默认 8）；开关默认关闭，打开即时生效、无需重启。**打开后每轮对话开始时会自动提醒 agent 调用一次**（关掉即刻停止），因此不必每次手动说「找同类项目」。**纯关键词模式（0.4.0）**：不传 `path`、只传 `keywords` 时就是一次会话内的话题搜索（无本地项目锚定）——适合「帮我找几个 XX 类的开源项目」这类与当前项目无关的请求；此时输出切换为横向调研模板（**功能概览 / 活跃度与风险 / 架构亮点 / 选型建议**），不再有「本项目」画像与逐条对比。
 - **按分类选数据源**：搜索前先给项目归类——`dsh-plugin`（有 `cordis.patch.yml` / `package.json` 的 `dsh` 字段 / `@deepseek-ai/*` 依赖 / dsh 关键词）、`skill`（`SKILL.md`、`skills/`）、`app`（electron / tauri / react-native / expo 等应用依赖、`bin`、应用外壳）、其余为 `unknown`。分类决定去哪找：**dsh 插件与 skill 都走 DSH 插件目录**（`dsh-plugin-catalog`，无需 token、无 GitHub 限流，本地缓存 12 小时，过期时先用旧数据立即作答并在后台刷新；目录里有 221 条 skill 类条目）、**应用走 npm registry 搜索**（按月下载量排序，框架自身的仓库会被降权、同一仓库的多个平台包会合并，好让真实应用浮上来）、未归类仍走 GitHub。分类数据源没命中（或不可用）会回落到 GitHub，报告里会写明「分类 / 依据 / 数据源 / 依次尝试了哪些」。插件目录与 npm 的条目没有 README/issue，报告会用「材料说明」明确讲清，而不是假装有证据；这些条目会附带安装命令与下载量。目录与 npm 的匹配都按词的信息量（IDF）加权，常见词不会靠出现次数压过特征词。
 
 ## 配置
@@ -229,7 +233,7 @@ token 失效（401）时返回 `auth`，修正配置即可。
 
 插件自身也做了一层保护：`429` / `5xx` 在建议等待 ≤3 秒时会自动重试一次；等待更久（或 403 无任何时间提示）则不阻塞对话，
 直接把 `retryAfterMs` 带进错误里，文案会显示「（限流，约 N 秒后恢复）」。agent 工具与 Host API 共用 10 分钟结果缓存
-（按 path + keywords + limit + evidence + 配置快照区分），同一会话重复问不会重复烧配额。
+（按 path/keywords 两种模式 + keywords + limit + evidence + 配置快照区分），同一会话重复问不会重复烧配额。
 
 ## 已知限制
 

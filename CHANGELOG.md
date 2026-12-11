@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Added
+
+- **Pure keyword search** (m11231): the `find_similar_repos` agent tool no
+  longer requires `path`. Without it, `keywords` becomes the search itself —
+  use it when the user asks to find projects by topic in conversation ("帮我找
+  几个终端复用类的开源项目") with no local project involved. The pipeline
+  reuses analyzeProject's GitHub branch unchanged (keyword-group queries →
+  dedupe → spam/filter → rank against a pseudo-intent → sort → trim →
+  summarize), with its own cache namespace (`agent:keywords:*`), the same
+  error mapping and anonymous-budget discipline (≤5 searches + 2×2 evidence
+  requests), and anonymous default evidence OFF.
+- **Survey report template for keyword mode**: the brief switches from the
+  side-by-side comparison (功能差距/踩坑预警/架构借鉴/改进建议) to a survey
+  (功能概览/活跃度与风险/架构亮点/选型建议) and drops the【本项目】section —
+  there is nothing to compare against.
+
 ## [0.3.2] - 2026-12-01
 
 ### Added

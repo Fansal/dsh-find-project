@@ -12,11 +12,15 @@
 // so every field below is either always present or explicitly null.
 
 import { loadConfig } from './config.js'
-import { analyzeProject } from './analyze.js'
+import { analyzeProject, applyFilters, searchAll } from './analyze.js'
+import { GithubError, searchRepositories } from './github.js'
 import { classifyProject, planSources } from './classify.js'
 import { fetchRepoIssues, fetchRepoReadme } from './github.js'
+import { buildSearchQueries } from './query.js'
 import { extractKeywords, readProjectIntent } from './intent.js'
 import { sanitizeText } from './query.js'
+import { filterSpamRepos, rankRepos, sortRepos } from './score.js'
+import { summarizeRepo } from './summarize.js'
 import { searchCatalog, searchNpm } from './sources.js'
 
 export const AGENT_TOOL_NAME = 'find_similar_repos'
@@ -175,14 +179,15 @@ export async function runAgentSearch(args, opts = {}) {
     }
   }
   const path = typeof args?.path === 'string' ? args.path.trim() : ''
-  if (!path) {
+  const keywords = parseAgentKeywords(args?.keywords)
+  if (!path && !keywords.length) {
     return {
       enabled: true,
       error: 'bad-path',
-      message: '缺少 path 参数：请传项目目录的绝对路径（例如 D:\\works\\my-app）。',
+      message: '缺少 path 或 keywords：传项目目录的绝对路径（例如 D:/works/my-app），或传 keywords 做纯关键词搜索（例如 "terminal tui"）。',
     }
   }
-  const keywords = parseAgentKeywords(args?.keywords)
+  if (!path) return keywordsSearch(args, opts, config)
   const analyze = opts.analyze ?? analyzeProject
   const limit = normalizeAgentLimit(args?.limit)
   // m07607: the comparison is the point of the tool now, so evidence is
@@ -335,6 +340,130 @@ export async function runAgentSearch(args, opts = {}) {
 }
 
 /**
+ * m11231: pure keyword search — no local project anchor. The agent passes
+ * `keywords` instead of `path` when the user asks to find projects by topic in
+ * conversation ("帮我找几个终端复用类的开源项目"). The pipeline mirrors
+ * analyzeProject's GitHub branch: keyword-group queries → dedupe → spam/
+ * filter → rank against a pseudo-intent → sort → trim → summarize, then the
+ * same error mapping and the same cache (different key namespace).
+ */
+async function keywordsSearch(args, opts, config) {
+  const keywords = parseAgentKeywords(args?.keywords)
+  const limit = normalizeAgentLimit(args?.limit)
+  const hasToken = typeof config.token === 'string' && config.token.trim() !== ''
+  const wantEvidence = args?.evidence === true ? true : args?.evidence === false ? false : hasToken
+  const cache = opts.cache ?? null
+  const cacheKey = `agent:keywords:${keywords.join('+')}`
+  const cacheSignature = { limit, evidence: wantEvidence, config }
+  if (cache) {
+    const hit = cache.get(cacheKey, cacheSignature)
+    if (hit) return hit
+  }
+  // A pseudo intent keeps the whole scoring/query pipeline usable with zero
+  // changes: extractKeywords reads only keywords (name/description are null),
+  // and buildSearchQueries skips the two name-based queries for the same reason.
+  const pseudoIntent = { name: null, description: null, keywords, language: null, deps: [], remote: null }
+  const searchOpts = { token: config.token ?? null, proxy: config.proxy ?? null, tlsAllowUnauthorized: config.tlsAllowUnauthorized === true }
+  try {
+    const queries = (opts.buildSearchQueries ?? buildSearchQueries)(pseudoIntent, { keywords })
+    if (!Array.isArray(queries) || queries.length === 0) {
+      return { enabled: true, error: 'bad-keywords', message: '没有从 keywords 提炼出有效搜索词，请换一批更具体的词（功能名、服务名、中英文都试试）。' }
+    }
+    const deps = { searchRepositories: opts.searchRepositories ?? searchRepositories }
+    let raw
+    try {
+      raw = await searchAll(deps, queries, searchOpts)
+    } catch (e) {
+      if (e instanceof GithubError && e.status === 401 && searchOpts.token) {
+        // bad token → one full anonymous retry round (same as analyzeProject)
+        raw = await searchAll(deps, queries, { ...searchOpts, token: null })
+      } else {
+        throw e
+      }
+    }
+
+    const seen = new Set()
+    const merged = []
+    for (const r of raw) {
+      const key = r.full_name
+      if (key && !seen.has(key)) {
+        seen.add(key)
+        merged.push(r)
+      }
+    }
+    const spamFree = filterSpamRepos(merged, keywords)
+    const filtered = applyFilters(spamFree, config.filters)
+    // rankRepos runs its own extractKeywords(pseudoIntent) — the agent's terms
+    // are the keyword pool; language is null so that score simply never fires.
+    const ranked = rankRepos(pseudoIntent, filtered, limit, config.scoring?.weights)
+    const sorted = sortRepos(ranked, config.sort)
+    const repos = (sorted ?? []).slice(0, limit).map((r) => {
+      r.summary = summarizeRepo(r)
+      r.summarySource = 'heuristic'
+      return {
+        full_name: r.full_name ?? null,
+        html_url: r.html_url ?? null,
+        description: typeof r.description === 'string' ? r.description : null,
+        stargazers_count: r.stargazers_count ?? 0,
+        language: r.language ?? null,
+        relevance: r.relevance ?? 0,
+        updated_at: typeof r.updated_at === 'string' ? r.updated_at.slice(0, 10) : null,
+        topics: Array.isArray(r.topics) ? r.topics.slice(0, 5) : [],
+        summary: r.summary,
+        summarySource: r.summarySource,
+        source: 'github',
+        install: null,
+        downloads: null,
+      }
+    })
+    const result = {
+      enabled: true,
+      mode: 'keywords',
+      category: null,
+      categoryConfidence: null,
+      categoryReasons: [],
+      source: 'github',
+      sourceNote: '',
+      sourcesTried: ['github'],
+      project: {
+        name: null,
+        language: null,
+        path: null,
+        detectedPath: null,
+        description: null,
+        keywords,
+        deps: [],
+        remote: null,
+      },
+      querySource: 'agent-keywords',
+      poolSize: filtered.length,
+      returned: repos.length,
+      repos,
+      evidence: wantEvidence ? await collectEvidence(repos, config, opts) : [],
+      evidenceNote: null,
+    }
+    if (cache) cache.set(cacheKey, cacheSignature, result)
+    return result
+  } catch (e) {
+    if (e && e.status === 'tls') {
+      return { enabled: true, error: 'tls', message: 'HTTPS 证书校验失败（网络有 HTTPS 拦截）。可在设置里开启「跳过 HTTPS 证书校验」。' }
+    }
+    if (e && typeof e.status === 'number') {
+      if (e.status === 403) {
+        return { enabled: true, error: 'rate-limit', message: 'GitHub 搜索已限流（匿名 10 次/分钟）。稍后再试，或在设置里配置 token（30 次/分钟）。' }
+      }
+      if (e.status === 401) {
+        return { enabled: true, error: 'auth', message: 'GitHub token 无效或已过期，请到设置页检查。' }
+      }
+      if (e.status === 0) {
+        return { enabled: true, error: 'network', message: '网络错误，请检查网络或代理设置。' }
+      }
+    }
+    return { enabled: true, error: 'internal', message: `搜索失败：${e?.message ?? String(e)}` }
+  }
+}
+
+/**
  * m07607: the output is a comparison brief, not a bare list. It carries the
  * current project's profile, the ranked candidates, and README/issue evidence
  * for the leaders, then tells the agent exactly which four sections to write.
@@ -383,10 +512,16 @@ function renderAgentResultBody(value) {
   const repos = Array.isArray(value.repos) ? value.repos : []
   const project = value.project ?? {}
   const evidence = Array.isArray(value.evidence) ? value.evidence : []
-  const header = `与「${project.name ?? project.path ?? '当前项目'}」${project.language ? `（${project.language}）` : ''}同类的项目`
+  // m11231: keyword mode has no local project to compare against — the brief
+  // switches to a survey template instead of the side-by-side comparison.
+  const isKeywords = value.mode === 'keywords'
+  const header = isKeywords
+    ? `关键词「${(Array.isArray(project.keywords) && project.keywords.length ? project.keywords : ['(空)']).join(' ')}」的 GitHub 搜索结果`
+    : `与「${project.name ?? project.path ?? '当前项目'}」${project.language ? `（${project.language}）` : ''}同类的项目`
+  const modeLine = isKeywords ? '搜索模式：纯关键词（无本地项目锚定） · 数据源：GitHub 搜索' : sourceLine(value)
   if (repos.length === 0) {
     return [
-      sourceLine(value),
+      modeLine,
       '',
       `${header}：没有找到结果（候选池 ${value.poolSize ?? 0} 条）。`,
       '',
@@ -409,14 +544,18 @@ function renderAgentResultBody(value) {
   if (project.detectedPath) profile.push(`- 实际识别的项目目录：${project.detectedPath}`)
 
   const lines = [
-    `${header}（候选池 ${value.poolSize ?? 0} 条，返回 ${repos.length} 条；搜索词来源：${value.querySource === 'agent-keywords' ? 'agent 提供的关键词' : '启发式提取'}）`,
-    sourceLine(value),
+    `${header}（候选池 ${value.poolSize ?? 0} 条，返回 ${repos.length} 条）`,
+    modeLine,
     '',
-    '【本项目】',
-    ...(profile.length ? profile : ['- （元数据有限：只有目录与语言，结论请以代码为准）']),
-    '',
-    '【同类候选】',
   ]
+  if (!isKeywords) {
+    lines.push(
+      '【本项目】',
+      ...(profile.length ? profile : ['- （元数据有限：只有目录与语言，结论请以代码为准）']),
+      '',
+    )
+  }
+  lines.push('【候选项目】')
   repos.forEach((r, i) => {
     lines.push(repoLine(r, i))
     if (r.description) lines.push(`   ${r.description}`)
@@ -446,11 +585,13 @@ function renderAgentResultBody(value) {
   }
 
   lines.push('')
-  lines.push('【请据此输出】把候选与本项目逐条对比，用中文固定四节：')
-  lines.push('## 功能差距（它们有而我缺的）')
-  lines.push('## 踩坑预警（它们的高频 issue 反映的常见问题）')
-  lines.push('## 架构借鉴（值得参考的设计与实现）')
-  lines.push('## 改进建议（按对我的项目的价值排序，具体可执行）')
+  lines.push(isKeywords
+    ? '【请据此输出】对上面的候选做一次横向调研，用中文固定四节：'
+    : '【请据此输出】把候选与本项目逐条对比，用中文固定四节：')
+  lines.push(isKeywords ? '## 功能概览（每个项目是做什么的）' : '## 功能差距（它们有而我缺的）')
+  lines.push(isKeywords ? '## 活跃度与风险（维护状态、issue 热点反映的常见问题）' : '## 踩坑预警（它们的高频 issue 反映的常见问题）')
+  lines.push(isKeywords ? '## 架构亮点（值得参考的设计与实现）' : '## 架构借鉴（值得参考的设计与实现）')
+  lines.push(isKeywords ? '## 选型建议（哪几个值得深入看，为什么；结论先行）' : '## 改进建议（按对我的项目的价值排序，具体可执行）')
   lines.push('每条先给结论再给依据（引用 full_name / issue 标题）；证据不足的地方明说，不要编造。')
   lines.push('')
   lines.push(value.source === 'github'
@@ -488,6 +629,10 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
       'filters keyword-stuffed spam repos, and ranks by relevance (language match + keyword hits + freshness + stars). ' +
       'Use it when the user asks for similar, alternative, or competing open-source projects, references, or prior art ' +
       'for the project in the current working directory, or asks how their project compares to others and what to improve. ' +
+      'Without `path`, the tool runs a PURE KEYWORD search (`keywords` required) — use it when the user asks to find ' +
+      'projects by topic in conversation with no local project involved (e.g. "帮我找几个终端复用类的开源项目"); ' +
+      'the brief then switches to a survey template (功能概览 / 活跃度与风险 / 架构亮点 / 选型建议) instead of the ' +
+      'side-by-side comparison. ' +
       'The output is a comparison brief: it carries the local project profile, the ranked candidates, and README + top-issue ' +
       'evidence for the leading candidates, plus an explicit four-section report template ' +
       '(功能差距 / 踩坑预警 / 架构借鉴 / 改进建议) that you should fill in for the user in Chinese. ' +
@@ -504,12 +649,12 @@ export function defineAgentTool({ defineTool: define, runSearch = runAgentSearch
     parameters: {
       path: {
         type: 'string',
-        required: true,
-        description: 'Absolute path of the local project directory to analyze (e.g. D:\\works\\my-app).',
+        required: false,
+        description: 'Absolute path of the local project directory to analyze. Required unless `keywords` is provided (e.g. D:/works/my-app).',
       },
       keywords: {
         type: 'string',
-        description: 'Optional comma/space-separated search terms that override heuristic extraction (e.g. "terminal 终端 tui"). More precise terms improve the search; omit when unsure.',
+        description: 'Space/comma-separated search terms. Without `path` this IS the search (pure keyword mode, required); with `path` it overrides heuristic extraction (e.g. "terminal 终端 tui").',
       },
       limit: {
         type: 'number',
