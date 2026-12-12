@@ -40,6 +40,14 @@ window.__ModuleLoader__.load({
         // m03271: corporate MITM re-signs HTTPS — node rejects the unknown root
         'settings.title': '找同类项目',
         'settings.desc': '输入框旁的「找项目」开关控制 agent 工具：开启后对话里的 agent 可直接调用 find_similar_repos 搜同类仓库，结果展示在对话中。下方配置全局生效。',
+        'config.resetDefaults': '恢复默认权重',
+        'config.resetToDefaults': '已填入默认权重，记得保存',
+        'config.advanced': '高级设置（代理 / 证书 / LLM / 评分权重 / 结果过滤）',
+        'config.summary': '当前：{token} · {sort} · 每次 {limit} 条 · Agent 工具{agent}',
+        'config.summary.anonymous': '匿名搜索',
+        'config.summary.token': '已配置 token',
+        'config.summary.agentOn': '已开启',
+        'config.summary.agentOff': '已关闭',
         'config.save': '保存',
         'config.saving': '保存中…',
         'config.saved': '已保存',
@@ -111,6 +119,14 @@ window.__ModuleLoader__.load({
         'panel.agentToggle': 'Find projects', // m07454: composer quick toggle, renamed
         'settings.title': 'Similar projects',
         'settings.desc': 'The "Find projects" toggle next to the composer controls the agent tool: when on, the conversation agent can call find_similar_repos and results render in the conversation. Settings below apply globally.',
+        'config.resetDefaults': 'Restore default weights',
+        'config.resetToDefaults': 'Defaults filled in — remember to save',
+        'config.advanced': 'Advanced (proxy / TLS / LLM / scoring weights / filters)',
+        'config.summary': 'Now: {token} · {sort} · {limit} per run · agent tool {agent}',
+        'config.summary.anonymous': 'anonymous',
+        'config.summary.token': 'token configured',
+        'config.summary.agentOn': 'on',
+        'config.summary.agentOff': 'off',
         'config.save': 'Save',
         'config.saving': 'Saving…',
         'config.saved': 'Saved',
@@ -230,6 +246,7 @@ window.__ModuleLoader__.load({
         ],
       },
       {
+        advanced: true,
         titleKey: 'section.llm.title',
         descKey: 'section.llm.desc',
         fields: [
@@ -268,6 +285,7 @@ window.__ModuleLoader__.load({
         ],
       },
       {
+        advanced: true,
         titleKey: 'section.weights.title',
         descKey: 'section.weights.desc',
         fields: [
@@ -279,6 +297,7 @@ window.__ModuleLoader__.load({
         ],
       },
       {
+        advanced: true,
         titleKey: 'section.filters.title',
         descKey: 'section.filters.desc',
         fields: [
@@ -308,6 +327,16 @@ window.__ModuleLoader__.load({
         ],
       },
     ]
+
+    // m12714 (plan 2): the weights card gets a "restore defaults" button.
+    // Keep these in sync with DEFAULT_WEIGHTS in score.js (the client bundle\n    // cannot import server code, so the table is duplicated).
+    const WEIGHT_DEFAULTS = {
+      'scoring.weights.language': 25,
+      'scoring.weights.keywordPerHit': 5,
+      'scoring.weights.keywordCap': 45,
+      'scoring.weights.stars': 20,
+      'scoring.weights.recent': 10,
+    }
 
     // settings page (m03063): configForm accepts an initial config (from
     // GET /api/dsh-find/config) to prefill inputs.
@@ -356,7 +385,43 @@ window.__ModuleLoader__.load({
         },
       })
 
-      for (const section of CONFIG_SECTIONS) {
+      // m11655: two tiers. Daily fields (token / agent switch / result count)
+      // stay flat; proxy, TLS, LLM, weights and filters fold into one
+      // collapsible "advanced" block so the first screen has five controls
+      // instead of nineteen. <details> is native, so no state management.
+      // m12714 (plan 2): one-line state summary above the form, so the common
+      // questions ("am I anonymous? which sort? how many rows?") are answered
+      // without opening anything. Values come from the prefilled config.
+      const buildSummary = () => {
+        const token = valOf('token')
+        const sortRaw = valOf('sort')
+        const limitRaw = valOf('limit')
+        const agentRaw = valOf('agentTool.enabled')
+        const sortLabel =
+          sortRaw === 'stars' ? t('sort.stars')
+          : sortRaw === 'updated' ? t('sort.updated')
+          : t('sort.relevance')
+        const limit = Number.isFinite(Number(limitRaw)) && Number(limitRaw) > 0 ? Number(limitRaw) : 10
+        return t('config.summary', {
+          token: typeof token === 'string' && token ? t('config.summary.token') : t('config.summary.anonymous'),
+          sort: sortLabel,
+          limit,
+          agent: agentRaw === true ? t('config.summary.agentOn') : t('config.summary.agentOff'),
+        })
+      }
+
+      const summaryEl = el('div', {
+        'data-dsh-find': 'config-summary',
+        style: {
+          fontSize: '11.5px',
+          color: 'var(--dsw-alias-label-tertiary, #888)',
+        },
+      }, buildSummary())
+
+      const basicSections = CONFIG_SECTIONS.filter((sec) => !sec.advanced)
+      const advancedSections = CONFIG_SECTIONS.filter((sec) => sec.advanced)
+
+      const buildSection = (section) => {
         const card = el('div', {
           style: {
             display: 'flex',
@@ -418,7 +483,60 @@ window.__ModuleLoader__.load({
           }
           card.append(row)
         }
-        box.append(card)
+        if (section.titleKey === 'section.weights.title') {
+          card.append(
+            el('button', {
+              'data-dsh-find': 'weights-reset',
+              onClick: () => {
+                for (const field of section.fields) {
+                  const dv = WEIGHT_DEFAULTS[field.key]
+                  if (dv !== undefined && inputs[field.key]) inputs[field.key].value = String(dv)
+                }
+                // reset only fills the inputs; the user still has to save
+                status.textContent = t('config.resetToDefaults')
+                setTimeout(() => {
+                  if (status.textContent === t('config.resetToDefaults')) status.textContent = ''
+                }, 2000)
+              },
+              style: {
+                alignSelf: 'flex-start',
+                border: '1px solid var(--dsw-alias-border-l2, #ddd)',
+                borderRadius: '6px',
+                background: 'transparent',
+                color: 'var(--dsw-alias-label-secondary, #555)',
+                cursor: 'pointer',
+                padding: '3px 10px',
+                fontSize: '11.5px',
+              },
+            }, t('config.resetDefaults')),
+          )
+        }
+
+        return card
+      }
+
+      box.append(summaryEl)
+      for (const section of basicSections) box.append(buildSection(section))
+      if (advancedSections.length) {
+        const details = el('details', {
+          'data-dsh-find': 'config-advanced',
+          style: {
+            border: '1px solid var(--dsw-alias-border-l1, #eee)',
+            borderRadius: '8px',
+            padding: '10px 14px',
+          },
+        })
+        details.append(
+          el('summary', {
+            style: { cursor: 'pointer', fontSize: '12.5px', fontWeight: '600', color: 'var(--dsw-alias-label-secondary, #555)' },
+          }, t('config.advanced')),
+        )
+        const inner = el('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '12px' },
+        })
+        for (const section of advancedSections) inner.append(buildSection(section))
+        details.append(inner)
+        box.append(details)
       }
 
       // prefill from GET /api/dsh-find/config; null/'' stays empty so saves keep
@@ -498,7 +616,18 @@ window.__ModuleLoader__.load({
               })
               const data = await res.json()
               status.textContent = data?.ok ? t('config.saved') : t('config.saveFailed', { msg: res.status })
-              if (data?.ok) setTimeout(() => (status.textContent = ''), 1500)
+              if (data?.ok) {
+                // local config was just replaced server-side; reload the
+                // summary from the authoritative GET so limit/sort/agent
+                // clamping (1-50 etc.) is reflected, not the raw input
+                try {
+                  const cur = await fetch('/api/dsh-find/config')
+                  const next = await cur.json()
+                  initial = next && typeof next === 'object' ? next : initial
+                } catch { /* keep the optimistic summary */ }
+                summaryEl.textContent = buildSummary()
+                setTimeout(() => (status.textContent = ''), 1500)
+              }
             } catch (err) {
               status.textContent = t('config.saveFailed', { msg: err?.message ?? err })
             }

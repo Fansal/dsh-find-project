@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-12
+
+### Changed
+
+- **Settings form is readable at a glance** (m12714): the nineteen controls
+  used to be one flat wall of six cards. Daily fields (token, agent switch,
+  result count / sort) now stay on the first screen; proxy, TLS, LLM, scoring
+  weights and result filters fold into a native `<details>` "advanced" block,
+  so nothing is hidden behind a custom expander that could lose its state.
+- **One-line state summary** above the form answers the usual questions
+  without opening anything: anonymous vs. token, default sort, how many rows
+  per run, and whether the agent tool is on. The line is refreshed from
+  `GET /api/dsh-find/config` after a save, so clamped values (limit 1-50)
+  show what actually got stored, not what was typed.
+
+### Added
+
+- **Restore default weights** (m12714): one button in the scoring card fills
+  the five weight inputs back to `DEFAULT_WEIGHTS`. It only fills the inputs —
+  saving is still explicit — and `test/client-defaults.test.js` fails if the
+  client copy ever drifts from `score.js`.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
