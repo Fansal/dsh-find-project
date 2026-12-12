@@ -66,7 +66,9 @@ Or just tell DSH: *"install the dsh-find-project plugin from https://github.com/
 3. Open a session inside a project; flip the **「找项目」/ "Find projects"** toggle next to the
    composer to enable the agent tool (off by default).
 4. Configure under **DSH Settings → dsh-find-projects** (GitHub token, proxy, LLM enhancement,
-   result count/order, scoring weights, filters).
+   result count/order, scoring weights, filters). Everyday fields — token, agent-tool switch,
+   result count and sort — sit at the top; proxy, TLS, LLM, weights and filters fold into an
+   "Advanced" section, and a one-line summary above the form shows the current state.
 
 ### Highlights
 
@@ -196,7 +198,7 @@ robocopy "D:\path\to\dsh-find" ^
 1. 打开一个项目里的会话（cwd 即项目根更准）。
 2. 把输入框旁的「找项目」开关打开（默认关闭）——之后在对话里让 agent「找同类项目」或「和同类项目对比一下、我该改什么」即可，它会调用 `find_similar_repos` 并输出中文对比报告（功能差距 / 踩坑预警 / 架构借鉴 / 改进建议），也可显式指定目录。
 3. 除了对话，也可以直接调 Host API：`POST /api/dsh-find/analyze`（body `{ path, limit?, sort? }`）拿结果列表。
-4. 配置在 **DSH 设置 → dsh-find-projects** 页面填写（token / 代理 / LLM / 结果数量与排序 / 评分权重 / 结果过滤，分组展示，带当前值回显）。
+4. 配置在 **DSH 设置 → dsh-find-projects** 页面填写（token / 代理 / LLM / 结果数量与排序 / 评分权重 / 结果过滤，分组展示，带当前值回显）。**常用项在最上面**（token、Agent 工具开关、结果数量与排序），代理 / 证书 / LLM / 评分权重 / 结果过滤收在「高级设置」折叠块里；顶部一行摘要显示当前状态（匿名还是已配置 token、默认排序、每次几条、Agent 工具开关）。评分权重卡带「恢复默认权重」按钮。
 
 结果说明：
 
