@@ -93,11 +93,19 @@ test('a stale cache answers immediately while the refresh runs in the background
 })
 
 test('a failing background refresh is swallowed and the stale copy stays (m11046)', async () => {
-  const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs')
+  const { mkdirSync, writeFileSync, readFileSync, utimesSync } = await import('node:fs')
   const home = mkdtempSync(join(tmpdir(), 'dsh-find-sources-'))
   mkdirSync(join(home, '.dsh', 'cache'), { recursive: true })
-  writeFileSync(catalogCachePath(home), JSON.stringify({ version: 'old', plugins: PLUGINS }), 'utf-8')
-  const out = await loadCatalog({ home, ttlMs: -1, fetchImpl: async () => { throw new Error('offline') } })
+  const file = catalogCachePath(home)
+  writeFileSync(file, JSON.stringify({ version: 'old', plugins: PLUGINS }), 'utf-8')
+  // A fresh mtime is NOT stale: readCache uses mtimeMs as the timestamp, and a
+  // just-written file sits at (or a hair before) Date.now(), so "now - at < ttl"
+  // stays true for any small ttl. The test used to pass ttlMs: -1 and therefore
+  // mostly took the FRESH branch, asserting a "stale" flag that was never set
+  // (199 of 200 trial runs on Windows). Age the file explicitly instead.
+  const past = new Date(Date.now() - 60_000)
+  utimesSync(file, past, past)
+  const out = await loadCatalog({ home, ttlMs: 1000, fetchImpl: async () => { throw new Error('offline') } })
   assert.equal(out.stale, true)
   assert.equal(out.plugins.length, 2)
   await new Promise((resolve) => setTimeout(resolve, 30))

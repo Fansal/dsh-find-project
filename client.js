@@ -438,6 +438,21 @@ window.__ModuleLoader__.load({
             el('span', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary, #888)' } }, t(section.descKey)),
           ),
         )
+        // m13407: weights (5 short numbers) and filters (3 short + 1 csv) get a
+        // wrapping grid; the rest stay one-per-row because their inputs are
+        // full-width text (token, baseUrl, apiKey, model, proxy).
+        const gridSections = new Set(['section.weights.title', 'section.filters.title'])
+        const useGrid = gridSections.has(section.titleKey)
+        const fieldBox = useGrid
+          ? el('div', {
+              style: {
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+                gap: '10px 14px',
+                alignItems: 'start',
+              },
+            })
+          : card
         for (const field of section.fields) {
           const kind = field.kind ?? 'text'
           const row = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px' } })
@@ -471,7 +486,7 @@ window.__ModuleLoader__.load({
               id: labelId,
               'data-dsh-find': `config-${field.key.replace(/\./g, '-')}`,
               inputmode: kind === 'number' ? 'numeric' : undefined,
-              style: kind === 'number' ? { ...inputStyle, maxWidth: '140px' } : inputStyle,
+              style: kind === 'number' && !useGrid ? { ...inputStyle, maxWidth: '140px' } : inputStyle,
             })
           }
           inputs[field.key] = control
@@ -481,8 +496,9 @@ window.__ModuleLoader__.load({
               el('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary, #888)' } }, t(field.hintKey)),
             )
           }
-          card.append(row)
+          fieldBox.append(row)
         }
+        if (useGrid) card.append(fieldBox)
         if (section.titleKey === 'section.weights.title') {
           card.append(
             el('button', {
